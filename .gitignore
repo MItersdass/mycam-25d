@@ -1,0 +1,16 @@
+﻿# build
+build/
+out/
+install/
+cmake-build-*/
+*.obj
+*.pdb
+*.exe
+*.dll
+vcpkg_installed/
+*.user
+*.suo
+CMakeUserPresets.json
+Thumbs.db
+desktop.ini
+.env
