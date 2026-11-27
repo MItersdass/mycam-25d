@@ -3,6 +3,9 @@
 // Basic data model for machining parameters.
 // Header-only and dependency-free so every module can include it.
 
+#include <cmath>
+#include <vector>
+
 namespace cam {
 
 // A 3D point (millimeters).
@@ -20,6 +23,81 @@ struct Point2
     double y = 0.0;
 };
 
+inline Point2 operator+(const Point2& a, const Point2& b) { return {a.x + b.x, a.y + b.y}; }
+inline Point2 operator-(const Point2& a, const Point2& b) { return {a.x - b.x, a.y - b.y}; }
+inline Point2 operator*(const Point2& a, double s)          { return {a.x * s, a.y * s}; }
+
+inline double dot(const Point2& a, const Point2& b)   { return a.x * b.x + a.y * b.y; }
+inline double cross(const Point2& a, const Point2& b) { return a.x * b.y - a.y * b.x; }
+inline double length(const Point2& a)                 { return std::sqrt(dot(a, a)); }
+
+// Unit vector of a, or {0,0} for a degenerate (zero-length) vector.
+inline Point2 normalized(const Point2& a)
+{
+    const double len = length(a);
+    return (len > 1e-12) ? Point2{a.x / len, a.y / len} : Point2{0.0, 0.0};
+}
+
+// A closed 2D contour on the machining plane.
+//
+// Convention: the polyline is treated as IMPLICITLY CLOSED, so the last point
+// is not repeated at the start. The winding must be COUNTER-CLOCKWISE (CCW);
+// modules that build contours are responsible for producing CCW input.
+using Contour = std::vector<Point2>;
+
+// A toolpath: an ordered list of 3D points that the tool must follow.
+using Toolpath = std::vector<Point3>;
+
+// Geometric tolerance (mm). Segments shorter than this are dropped.
+constexpr double kEps = 1e-9;
+
+// ---------------------------------------------------------------------------
+// Contour helpers
+// ---------------------------------------------------------------------------
+
+// Twice the signed area of a closed polygon (>0 means counter-clockwise).
+inline double signedArea2(const Contour& c)
+{
+    double area2 = 0.0;
+    const std::size_t n = c.size();
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const Point2& p = c[i];
+        const Point2& q = c[(i + 1) % n];
+        area2 += p.x * q.y - q.x * p.y;
+    }
+    return area2;
+}
+
+// Returns a copy of the contour with counter-clockwise winding.
+// Reverses the point order when the input is clockwise.
+inline Contour makeCounterClockwise(const Contour& c)
+{
+    if (signedArea2(c) < 0.0)
+        return Contour(c.rbegin(), c.rend());
+    return c;
+}
+
+// Removes consecutive duplicate points, including a duplicated closing point.
+inline Contour removeDuplicates(const Contour& in)
+{
+    Contour out;
+    out.reserve(in.size());
+    for (const Point2& p : in)
+    {
+        if (out.empty() || length(p - out.back()) > kEps)
+            out.push_back(p);
+    }
+    // Drop a closing point that repeats the first one.
+    while (out.size() > 1 && length(out.front() - out.back()) <= kEps)
+        out.pop_back();
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Tool
+// ---------------------------------------------------------------------------
+
 // Flat end mill definition (most common for contour milling on a machining center).
 struct Tool
 {
@@ -30,6 +108,10 @@ struct Tool
 
     double radius() const { return diameter * 0.5; }
 };
+
+// ---------------------------------------------------------------------------
+// Machining parameters
+// ---------------------------------------------------------------------------
 
 // Cutting parameters used to build the toolpath and G-code.
 struct MachiningParams
@@ -42,6 +124,44 @@ struct MachiningParams
     double plungeFeed   = 200.0; // mm/min, vertical plunge feed
     double spindleSpeed = 6000;  // rpm (S)
     bool   climbMilling = true;  // true = climb (conventional = false)
+
+    // Extra clearance added to safeZ when the tool retreats between passes.
+    double retractClearance = 1.0; // mm
+
+    // If > 0, the cutter is kept this far from the contour on top of the
+    // tool radius (roughing allowance). Usually 0 for a finish pass.
+    double radialAllowance = 0.0; // mm
 };
+
+// ---------------------------------------------------------------------------
+// Z pass planning
+// ---------------------------------------------------------------------------
+
+// Plans the Z levels (from stockTopZ down to finalZ) using cutDepth steps.
+//
+// The final level always equals finalZ exactly. For example
+// stockTopZ = 0, finalZ = -5, cutDepth = 2 gives {-2, -4, -5}: an uneven
+// remainder is removed on the last pass instead of overshooting the bottom.
+//
+// Returns an empty vector when the depth range is invalid (cutDepth <= 0,
+// or finalZ not below stockTopZ).
+inline std::vector<double> planZLevels(const MachiningParams& mp)
+{
+    std::vector<double> levels;
+    if (mp.cutDepth <= kEps || mp.finalZ >= mp.stockTopZ - kEps)
+        return levels;
+
+    const double total = mp.stockTopZ - mp.finalZ;
+    const int    fullPasses = static_cast<int>(std::floor(total / mp.cutDepth + 1e-9));
+
+    for (int i = 1; i <= fullPasses; ++i)
+    {
+        const double z = mp.stockTopZ - mp.cutDepth * i;
+        if (z - mp.finalZ > kEps)          // skip a pass that would land on finalZ
+            levels.push_back(z);
+    }
+    levels.push_back(mp.finalZ);           // last pass is always exact
+    return levels;
+}
 
 } // namespace cam

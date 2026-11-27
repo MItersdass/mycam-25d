@@ -1,0 +1,180 @@
+#include "toolpath/ContourToolpath.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace cam {
+namespace {
+
+// 计算顶点的 2D 法向量（指向轮廓外侧，假设轮廓为 CCW）。
+// 对相邻两条边的法向量取平均后归一化；角度过大时按斜接（miter）处理，
+// 并限制斜接长度，避免尖角处产生极长的偏移点。
+Point2 outwardNormal(const Point2& prev, const Point2& cur, const Point2& next)
+{
+    const Point2 d1 = normalized(cur - prev);
+    const Point2 d2 = normalized(next - cur);
+
+    // 边的左法向量（CCW 多边形的外侧在右，这里统一取右法向的外侧方向）
+    auto edgeRightNormal = [](const Point2& d) { return Point2{d.y, -d.x}; };
+
+    const Point2 n1 = edgeRightNormal(d1);
+    const Point2 n2 = edgeRightNormal(d2);
+
+    Point2 n = normalized(n1 + n2);
+    if (length(n) < 0.5)
+    {
+        // 180 度回折边，退化情况，直接使用前一条边的法向
+        n = n1;
+    }
+
+    // 斜接长度补偿：1/cos(theta/2)
+    const double cosHalf = std::max(dot(n, n1), 0.2); // 限制在 ~78 度以内
+    const double miter   = 1.0 / cosHalf;
+    return n * miter;
+}
+
+void appendPoint(Toolpath& path, double x, double y, double z)
+{
+    path.push_back(Point3{x, y, z});
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// 轮廓偏置
+// ---------------------------------------------------------------------------
+Contour ContourToolpath::offsetContour(const Contour& contour, double distance)
+{
+    const Contour c = removeDuplicates(contour);
+    if (c.size() < 3)
+        return {};
+
+    const std::size_t n = c.size();
+    Contour out;
+    out.reserve(n);
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const Point2& prev = c[(i + n - 1) % n];
+        const Point2& cur  = c[i];
+        const Point2& next = c[(i + 1) % n];
+
+        // CCW 轮廓的外法向指向右侧（顺时针为正时为左），这里统一按外侧处理
+        const Point2 nrm = outwardNormal(prev, cur, next);
+
+        // distance > 0 → 向外偏移；distance < 0 → 向内偏移
+        out.push_back(cur + nrm * distance);
+    }
+
+    // 偏移后若面积反转或过小，说明形状被吃掉，判定失败
+    const double area = signedArea2(out);
+    if (std::fabs(area) < 1e-6 || area * signedArea2(c) <= 0.0)
+        return {};
+
+    return out;
+}
+
+bool ContourToolpath::isUsable(const Contour& c)
+{
+    if (c.size() < 3)
+        return false;
+
+    for (const Point2& p : c)
+    {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y))
+            return false;
+    }
+    return std::fabs(signedArea2(c)) > 1e-9;
+}
+
+// ---------------------------------------------------------------------------
+// 刀路生成
+// ---------------------------------------------------------------------------
+ToolpathResult ContourToolpath::generate(const Contour&         contour,
+                                         const Tool&            tool,
+                                         const MachiningParams& params,
+                                         TrimSide               side) const
+{
+    ToolpathResult result;
+
+    // ---- 输入校验 ----
+    const Contour clean = removeDuplicates(makeCounterClockwise(contour));
+    if (!isUsable(clean))
+    {
+        std::snprintf(result.error, sizeof(result.error),
+                      "contour is degenerate (need >=3 distinct points)");
+        return result;
+    }
+
+    if (tool.diameter <= 0.0)
+    {
+        std::snprintf(result.error, sizeof(result.error), "tool diameter must be > 0");
+        return result;
+    }
+
+    const std::vector<double> levels = planZLevels(params);
+    if (levels.empty())
+    {
+        std::snprintf(result.error, sizeof(result.error),
+                      "invalid Z range (cutDepth=%.3f, stockTopZ=%.3f, finalZ=%.3f)",
+                      params.cutDepth, params.stockTopZ, params.finalZ);
+        return result;
+    }
+
+    // ---- 刀具半径 + 余量 ----
+    const double offsetDist = tool.radius() + params.radialAllowance;
+
+    // 外轮廓：材料在内部，刀具中心向轮廓内偏移（负值）
+    // 内轮廓：材料在外部，刀具中心向轮廓外偏移（正值）
+    const double signedOffset = (side == TrimSide::Outside) ? -offsetDist : offsetDist;
+
+    const Contour centerPath = offsetContour(clean, signedOffset);
+    if (centerPath.empty())
+    {
+        std::snprintf(result.error, sizeof(result.error),
+                      "offset collapsed the contour (tool diameter %.2f too large?)",
+                      tool.diameter);
+        return result;
+    }
+
+    // ---- 生成逐层刀路 ----
+    const double rapidZ = params.safeZ + params.retractClearance;
+    const Point2 start  = centerPath.front();
+    const std::size_t m = centerPath.size();
+
+    // 每层 5 个点：定位起点上方 → 下刀 → 走轮廓（含闭合回起点）→ 抬刀
+    // 首层的「定位起点上方」由前一层抬刀覆盖，因此总点数为 5 * 层数 + 0。
+    result.points.reserve(levels.size() * (m + 3));
+
+    bool firstPass = true;
+
+    for (double z : levels)
+    {
+        // 1) 快速移动到起点上方（首层需要；后续层已在起点上方）
+        if (firstPass)
+        {
+            appendPoint(result.points, start.x, start.y, rapidZ);
+            firstPass = false;
+        }
+
+        // 2) 下刀到当前层
+        appendPoint(result.points, start.x, start.y, z);
+
+        // 3) 沿轮廓走一圈（从第 1 个点开始，依次连到末尾）
+        for (std::size_t i = 1; i < m; ++i)
+            appendPoint(result.points, centerPath[i].x, centerPath[i].y, z);
+
+        // 4) 回到起点闭合
+        appendPoint(result.points, start.x, start.y, z);
+
+        // 5) 抬刀回安全高度
+        appendPoint(result.points, start.x, start.y, rapidZ);
+    }
+
+    result.ok = true;
+    return result;
+}
+
+} // namespace cam
