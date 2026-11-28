@@ -56,7 +56,16 @@ public:
     // Offsets a closed CCW contour by `distance`.
     // Negative values move the boundary inward (towards the part centre).
     // Returns an empty contour when the offset collapses the shape.
+    //
+    // LIMITATION: this is a miter-join offset WITHOUT self-intersection cleanup.
+    // Convex contours are exact. A contour with REFLEX vertices (L shape, notch)
+    // can produce self-intersecting loops when offset inward; validate the
+    // result with offsetIsSimple() before cutting real material.
     static Contour offsetContour(const Contour& contour, double distance);
+
+    // Tests whether a closed polygon is simple (no self-intersections).
+    // O(n^2); intended for validating offset results.
+    static bool offsetIsSimple(const Contour& contour);
 
 private:
     static bool isUsable(const Contour& c);

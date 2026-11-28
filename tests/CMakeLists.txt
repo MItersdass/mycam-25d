@@ -1,14 +1,19 @@
 cmake_minimum_required(VERSION 3.21)
 
 # ---------------------------------------------------------------------------
-# 独立测试工程：只编译不依赖 Qt / OpenCASCADE 的核心模块
+# Standalone core tests: no Qt / OpenCASCADE dependency.
 #
-#   适用模块：model/Tool.h、toolpath/ContourToolpath、gcode/GCodeWriter
+#   Modules under test: model/Tool.h, toolpath/ContourToolpath, gcode/GCodeWriter
 #
-# 用法：
-#   cmake -S tests -B build -G "Visual Studio 17 2022" -A x64
-#   cmake --build build --config Release
-#   .\build\bin\cam_test.exe
+#   Targets:
+#     cam_test         functional self-test (assertions, exit code matters)
+#     offset_stress    directional test on reflex-vertex contours
+#
+# Usage:
+#   cmake -S tests -B tests/build -G "Visual Studio 17 2022" -A x64
+#   cmake --build tests/build --config Release
+#   .\tests\build\bin\cam_test.exe
+#   .\tests\build\bin\offset_stress.exe
 # ---------------------------------------------------------------------------
 project(MyCAMCoreTests VERSION 0.1.0 LANGUAGES CXX)
 
@@ -17,24 +22,42 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(PROJECT_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
-
-add_executable(cam_test
-    main_test.cpp
+set(CORE_SOURCES
     ${PROJECT_ROOT}/src/toolpath/ContourToolpath.cpp
     ${PROJECT_ROOT}/src/gcode/GCodeWriter.cpp
 )
 
+# Put every executable in one folder regardless of configuration.
+function(cam_set_output_dir target)
+    set_target_properties(${target} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG          ${CMAKE_BINARY_DIR}/bin
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE        ${CMAKE_BINARY_DIR}/bin
+        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${CMAKE_BINARY_DIR}/bin
+        RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL     ${CMAKE_BINARY_DIR}/bin
+    )
+endfunction()
+
+# ---------------------------------------------------------------------------
+# 1. Functional self-test
+# ---------------------------------------------------------------------------
+add_executable(cam_test main_test.cpp ${CORE_SOURCES})
 target_include_directories(cam_test PRIVATE ${PROJECT_ROOT}/src)
+cam_set_output_dir(cam_test)
 
-if(MSVC)
-    target_compile_options(cam_test PRIVATE /W4 /utf-8 /EHsc)
-else()
-    target_compile_options(cam_test PRIVATE -Wall -Wextra)
-endif()
+# ---------------------------------------------------------------------------
+# 2. Reflex-vertex offset stress test
+# ---------------------------------------------------------------------------
+add_executable(offset_stress offset_stress.cpp ${CORE_SOURCES})
+target_include_directories(offset_stress PRIVATE ${PROJECT_ROOT}/src)
+cam_set_output_dir(offset_stress)
 
-set_target_properties(cam_test PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY_DEBUG          ${CMAKE_BINARY_DIR}/bin
-    RUNTIME_OUTPUT_DIRECTORY_RELEASE        ${CMAKE_BINARY_DIR}/bin
-    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${CMAKE_BINARY_DIR}/bin
-    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL     ${CMAKE_BINARY_DIR}/bin
-)
+# ---------------------------------------------------------------------------
+# Warnings
+# ---------------------------------------------------------------------------
+foreach(tgt cam_test offset_stress)
+    if(MSVC)
+        target_compile_options(${tgt} PRIVATE /W4 /utf-8 /EHsc)
+    else()
+        target_compile_options(${tgt} PRIVATE -Wall -Wextra)
+    endif()
+endforeach()

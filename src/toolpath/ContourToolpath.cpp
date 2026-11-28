@@ -76,6 +76,57 @@ Contour ContourToolpath::offsetContour(const Contour& contour, double distance)
     return out;
 }
 
+namespace {
+
+// 判断两条线段 a1-a2 与 b1-b2 是否真正相交（不含共享端点的相邻边）
+bool segmentsIntersect(const Point2& a1, const Point2& a2,
+                       const Point2& b1, const Point2& b2)
+{
+    const Point2 r = a2 - a1;
+    const Point2 s = b2 - b1;
+    const double denom = cross(r, s);
+    if (std::fabs(denom) < 1e-12)
+        return false;                       // 平行或共线，忽略
+
+    const double t = cross(b1 - a1, s) / denom;
+    const double u = cross(b1 - a1, r) / denom;
+
+    const double tol = 1e-9;
+    return (t > tol && t < 1.0 - tol && u > tol && u < 1.0 - tol);
+}
+
+} // namespace
+
+bool ContourToolpath::offsetIsSimple(const Contour& contour)
+{
+    const Contour c = removeDuplicates(contour);
+    const std::size_t n = c.size();
+    if (n < 3)
+        return false;
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const Point2& a1 = c[i];
+        const Point2& a2 = c[(i + 1) % n];
+
+        for (std::size_t j = i + 1; j < n; ++j)
+        {
+            // 相邻边共享端点，跳过自身与相邻的那条
+            if (j == i)
+                continue;
+            if (j == (i + 1) % n || i == (j + 1) % n)
+                continue;
+
+            const Point2& b1 = c[j];
+            const Point2& b2 = c[(j + 1) % n];
+
+            if (segmentsIntersect(a1, a2, b1, b2))
+                return false;
+        }
+    }
+    return true;
+}
+
 bool ContourToolpath::isUsable(const Contour& c)
 {
     if (c.size() < 3)
