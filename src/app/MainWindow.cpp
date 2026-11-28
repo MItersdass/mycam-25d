@@ -1,6 +1,7 @@
 #include "app/MainWindow.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -29,6 +30,11 @@
 #include "model/Tool.h"
 #include "render/OcctView.h"
 #include "toolpath/ContourToolpath.h"
+
+#ifdef MYCAM_HAS_OCCT
+#include "geometry/ContourExtractor.h"
+#include "geometry/StepImporter.h"
+#endif
 
 #include <cmath>
 
@@ -292,6 +298,15 @@ void MainWindow::buildMenu()
     actLoad->setShortcut(QKeySequence::Open);
     connect(actLoad, &QAction::triggered, this, &MainWindow::onLoadContour);
 
+    QAction* actStep = fileMenu->addAction(QStringLiteral("导入 STEP 模型(&I)..."));
+    actStep->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
+#ifdef MYCAM_HAS_OCCT
+    connect(actStep, &QAction::triggered, this, &MainWindow::onLoadStep);
+#else
+    actStep->setEnabled(false);
+    actStep->setToolTip(QStringLiteral("本次构建未启用 OpenCASCADE"));
+#endif
+
     QAction* actSave = fileMenu->addAction(QStringLiteral("保存 G 代码(&S)..."));
     actSave->setShortcut(QKeySequence::Save);
     connect(actSave, &QAction::triggered, this, &MainWindow::onSaveGCode);
@@ -308,9 +323,8 @@ void MainWindow::buildMenu()
         QMessageBox::about(this, QStringLiteral("关于 MyCAM"),
                            QStringLiteral("<b>MyCAM 0.2.0</b><br><br>"
                                           "2.5D 轮廓铣 CAM（学习项目）<br>"
-                                          "Qt 6 + C++17<br><br>"
-                                          "当前里程碑：轮廓偏置、分层刀路、G 代码输出。<br>"
-                                          "STEP 导入与 3D 视图将在下一阶段加入。"));
+                                          "Qt 6 + OpenCASCADE<br><br>"
+                                          "轮廓偏置、分层刀路、G 代码输出、STEP 轮廓提取。"));
     });
 }
 
@@ -523,6 +537,9 @@ void MainWindow::onResetToRectangle()
 {
     m_contour       = defaultContour();
     m_contourSource = QStringLiteral("默认矩形 100x60");
+    m_hasModel      = false;
+    m_modelMinZ     = 0.0;
+    m_modelMaxZ     = 0.0;
 
     if (m_contourLabel)
         m_contourLabel->setText(QStringLiteral("当前轮廓：%1").arg(m_contourSource));
@@ -530,6 +547,92 @@ void MainWindow::onResetToRectangle()
     m_gcode->clear();
     regenerate(false);
     statusBar()->showMessage(QStringLiteral("已重置为 100 x 60 矩形"));
+}
+
+// ---------------------------------------------------------------------------
+// STEP import
+// ---------------------------------------------------------------------------
+void MainWindow::onLoadStep()
+{
+#ifdef MYCAM_HAS_OCCT
+    const QString file = QFileDialog::getOpenFileName(
+        this, QStringLiteral("打开 STEP 模型"), QString(),
+        QStringLiteral("STEP 模型 (*.step *.stp *.STEP *.STP);;所有文件 (*.*)"));
+
+    if (file.isEmpty())
+        return;
+
+    // Import at the stock top surface: that is the face the toolpath runs along.
+    const double zPlane = m_stockTopZ->value();
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+
+    StepImporter importer;
+    const StepImportResult imported =
+        importer.import(file.toStdString(), zPlane, /*zTolerance*/ 0.5, /*deflection*/ 0.05);
+
+    if (!imported.ok)
+    {
+        QApplication::restoreOverrideCursor();
+        QMessageBox::warning(
+            this, QStringLiteral("STEP 导入失败"),
+            QStringLiteral("文件：%1\n\n%2\n\n提示：模型 Z 范围 %3 ~ %4 mm。\n"
+                           "「毛坯顶面 Z」需要落在模型的一个水平顶面上。")
+                .arg(QFileInfo(file).fileName())
+                .arg(QString::fromStdString(imported.error))
+                .arg(imported.minZ, 0, 'f', 2)
+                .arg(imported.maxZ, 0, 'f', 2));
+
+        m_hasModel  = true;
+        m_modelMinZ = imported.minZ;
+        m_modelMaxZ = imported.maxZ;
+        return;
+    }
+
+    const ContourSelection sel = ContourExtractor::select(imported);
+    QApplication::restoreOverrideCursor();
+
+    if (!sel.ok)
+    {
+        QMessageBox::warning(this, QStringLiteral("轮廓提取失败"),
+                             QString::fromStdString(sel.error));
+        return;
+    }
+
+    m_contour       = sel.outer;
+    m_contourSource = QFileInfo(file).fileName();
+    m_hasModel      = true;
+    m_modelMinZ     = imported.minZ;
+    m_modelMaxZ     = imported.maxZ;
+
+    // Suggest a depth from the model: cut down to the model bottom.
+    m_suppressAutoUpdate = true;
+    m_stockTopZ->setValue(imported.maxZ);
+    m_finalZ->setValue(imported.minZ);
+    m_suppressAutoUpdate = false;
+
+    regenerate(false);
+
+    if (m_contourLabel)
+        m_contourLabel->setText(
+            QStringLiteral("当前轮廓：%1（%2 点，%3 个孔）")
+                .arg(m_contourSource)
+                .arg(m_contour.size())
+                .arg(sel.holes.size()));
+
+    statusBar()->showMessage(
+        QStringLiteral("STEP 已导入 - 面片 %1，水平面 %2，轮廓 %3 点，Z %4 ~ %5")
+            .arg(imported.faceCount)
+            .arg(imported.planeFaceCount)
+            .arg(m_contour.size())
+            .arg(imported.minZ, 0, 'f', 2)
+            .arg(imported.maxZ, 0, 'f', 2),
+        8000);
+#else
+    QMessageBox::information(this, QStringLiteral("未启用 OCCT"),
+                             QStringLiteral("本次构建没有启用 OpenCASCADE，无法导入 STEP。\n"
+                                            "请用 -DMYCAM_ENABLE_OCCT=ON 重新配置。"));
+#endif
 }
 
 void MainWindow::onSaveGCode()

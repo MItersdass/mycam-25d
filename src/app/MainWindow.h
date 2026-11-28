@@ -38,6 +38,7 @@ public:
 private slots:
     void onGenerate();
     void onLoadContour();
+    void onLoadStep();
     void onSaveGCode();
     void onResetToRectangle();
 
@@ -68,6 +69,11 @@ private:
     // --- contour being machined ---
     Contour m_contour;              // current part contour (CCW, implicitly closed)
     QString m_contourSource;        // file name it came from, or "默认矩形"
+
+    // Z range of the last imported STEP model (0/0 when no STEP is loaded).
+    double  m_modelMinZ    = 0.0;
+    double  m_modelMaxZ    = 0.0;
+    bool    m_hasModel     = false;
 
     // --- parameter widgets ---
     QDoubleSpinBox* m_toolDiameter = nullptr;

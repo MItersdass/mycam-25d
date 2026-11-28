@@ -9,6 +9,8 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <IFSelect_ReturnStatus.hxx>
@@ -54,13 +56,19 @@ StepImporter::~StepImporter()
 namespace {
 
 // Discretises one wire into a 2D polyline.
+//
+// IMPORTANT: the edges of a wire must be visited in *connection* order, not in
+// storage order. TopExp_Explorer returns edges in arbitrary order, which
+// produces a self-crossing polyline. BRepTools_WireExplorer walks the wire
+// following the topological connection instead, and honours each edge's
+// orientation, so reversed edges are appended back to front.
 Contour discretizeWire(const TopoDS_Wire& wire, double deflection)
 {
     Contour result;
 
-    for (TopExp_Explorer ex(wire, TopAbs_EDGE); ex.More(); ex.Next())
+    for (BRepTools_WireExplorer wx(wire); wx.More(); wx.Next())
     {
-        const TopoDS_Edge& edge = TopoDS::Edge(ex.Current());
+        const TopoDS_Edge& edge = wx.Current();
 
         BRepAdaptor_Curve curve(edge);
         GCPnts_QuasiUniformDeflection sampler(curve, deflection);
@@ -68,10 +76,30 @@ Contour discretizeWire(const TopoDS_Wire& wire, double deflection)
         if (!sampler.IsDone() || sampler.NbPoints() < 2)
             continue;
 
-        for (int i = 1; i <= sampler.NbPoints(); ++i)
+        const bool reversed = (edge.Orientation() == TopAbs_REVERSED);
+        const int  n        = sampler.NbPoints();
+
+        // Skip the first sample of every edge except the first one: it repeats
+        // the previous edge's last point.
+        const int first = result.empty() ? 1 : 2;
+
+        if (!reversed)
         {
-            const gp_Pnt p = sampler.Value(i);
-            result.push_back(Point2{p.X(), p.Y()});
+            for (int i = first; i <= n; ++i)
+            {
+                const gp_Pnt p = sampler.Value(i);
+                result.push_back(Point2{p.X(), p.Y()});
+            }
+        }
+        else
+        {
+            // Walk the edge backwards so the point order follows the wire.
+            const int last = result.empty() ? n : n - 1;
+            for (int i = last; i >= 1; --i)
+            {
+                const gp_Pnt p = sampler.Value(i);
+                result.push_back(Point2{p.X(), p.Y()});
+            }
         }
     }
 

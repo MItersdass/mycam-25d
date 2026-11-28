@@ -294,6 +294,17 @@ if(WIN32 AND MYCAM_ENABLE_OCCT)
             endif()
         endforeach()
 
+        # Third-party runtime libraries required by the OCCT toolkits we link.
+        # TKService needs FreeType for font rendering, and FreeType in turn
+        # needs zlib and libpng.
+        foreach(_dep freetype.dll z.dll libpng16.dll)
+            if(EXISTS "${OCCT_BIN_DIR}/${_dep}")
+                list(APPEND _occt_dlls "${OCCT_BIN_DIR}/${_dep}")
+            else()
+                message(WARNING "OCCT runtime dependency not found: ${_dep}")
+            endif()
+        endforeach()
+
         list(LENGTH _occt_dlls _occt_dll_count)
         message(STATUS "Deploying ${_occt_dll_count} OpenCASCADE DLLs from ${OCCT_BIN_DIR}")
 
