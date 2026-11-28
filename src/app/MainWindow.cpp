@@ -21,8 +21,10 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QTextStream>
+#include <QTimer>
 #include <QVBoxLayout>
 
+#include "app/GCodeHighlighter.h"
 #include "gcode/GCodeWriter.h"
 #include "model/Tool.h"
 #include "render/OcctView.h"
@@ -75,8 +77,8 @@ MainWindow::MainWindow(QWidget* parent)
     setWindowTitle(QStringLiteral("MyCAM - 2.5D 轮廓铣"));
     resize(1440, 860);
 
-    buildUi();
-    buildMenu();
+    buildUi();          // creates widgets and calls loadParametersIntoUi()
+    buildMenu();        // needs menuBar(), independent of parameters
 
     // Start with the default rectangle and generate immediately so the window
     // opens with a usable preview and G-code instead of an empty view.
@@ -215,6 +217,9 @@ void MainWindow::buildUi()
     mono.setPointSize(10);
     m_gcode->setFont(mono);
 
+    // G-code syntax highlighting.
+    m_highlighter = new GCodeHighlighter(m_gcode->document());
+
     // ---- assemble ----
     // Give the preview and the G-code pane equal stretch so neither is squeezed
     // out when the window is narrow.
@@ -235,7 +240,48 @@ void MainWindow::buildUi()
     connect(btnSave, &QPushButton::clicked, this, &MainWindow::onSaveGCode);
     connect(btnRect, &QPushButton::clicked, this, &MainWindow::onResetToRectangle);
 
+    // Parameter changes regenerate automatically (debounced).
+    m_debounce = new QTimer(this);
+    m_debounce->setSingleShot(true);
+    m_debounce->setInterval(350);
+    connect(m_debounce, &QTimer::timeout, this, &MainWindow::onAutoRegenerate);
+    connectAutoUpdate();
+
     loadParametersIntoUi();
+}
+
+void MainWindow::connectAutoUpdate()
+{
+    // Spin boxes: valueChanged fires while typing / spinning.
+    for (QDoubleSpinBox* box : {m_toolDiameter, m_feedRate, m_plungeFeed, m_safeZ,
+                                m_stockTopZ, m_finalZ, m_cutDepth, m_allowance})
+    {
+        connect(box, &QDoubleSpinBox::valueChanged, this, &MainWindow::scheduleRegenerate);
+    }
+    for (QSpinBox* box : {m_toolNumber, m_spindleSpeed})
+    {
+        connect(box, &QSpinBox::valueChanged, this, &MainWindow::scheduleRegenerate);
+    }
+
+    // Program number only affects the header, but regenerating is cheap enough.
+    connect(m_programNo, &QSpinBox::valueChanged, this, &MainWindow::scheduleRegenerate);
+
+    connect(m_climbMilling, &QCheckBox::toggled, this, &MainWindow::scheduleRegenerate);
+    connect(m_useG54,       &QCheckBox::toggled, this, &MainWindow::scheduleRegenerate);
+}
+
+void MainWindow::scheduleRegenerate()
+{
+    if (m_suppressAutoUpdate || !m_debounce)
+        return;
+    m_debounce->start();   // restart: waits until the user stops changing values
+}
+
+void MainWindow::onAutoRegenerate()
+{
+    if (m_contour.size() < 3)
+        return;
+    regenerate(false);
 }
 
 void MainWindow::buildMenu()
@@ -278,6 +324,9 @@ void MainWindow::loadParametersIntoUi()
     const Tool defaultTool;
     const MachiningParams defaultParams;
 
+    // Writing values fires valueChanged; suppress the auto-update while doing so.
+    m_suppressAutoUpdate = true;
+
     m_toolNumber->setValue(defaultTool.number);
     m_toolDiameter->setValue(defaultTool.diameter);
 
@@ -295,6 +344,8 @@ void MainWindow::loadParametersIntoUi()
 
     m_programNo->setValue(1000);
     m_useG54->setChecked(true);
+
+    m_suppressAutoUpdate = false;
 }
 
 // ---------------------------------------------------------------------------

@@ -93,6 +93,8 @@ set(APP_SOURCES
     src/main.cpp
     src/app/MainWindow.cpp
     src/app/MainWindow.h
+    src/app/GCodeHighlighter.cpp
+    src/app/GCodeHighlighter.h
 )
 
 # Dependency-free core (always built).

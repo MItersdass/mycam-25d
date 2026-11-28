@@ -20,10 +20,12 @@ class QSpinBox;
 class QCheckBox;
 class QPlainTextEdit;
 class QLabel;
+class QTimer;
 
 namespace cam {
 
 class ContourPreview;
+class GCodeHighlighter;
 
 class MainWindow : public QMainWindow
 {
@@ -39,11 +41,21 @@ private slots:
     void onSaveGCode();
     void onResetToRectangle();
 
+    // Fired by the debounce timer after a parameter changed.
+    void onAutoRegenerate();
+
 private:
     void buildUi();
     void buildMenu();
     void loadParametersIntoUi();
     void updateSummary();
+
+    // Connects every parameter widget to scheduleRegenerate().
+    void connectAutoUpdate();
+
+    // Restarts the debounce timer, so dragging a spin box does not trigger a
+    // full toolpath regeneration on every intermediate value.
+    void scheduleRegenerate();
 
     // Reads the current parameters into a Tool / MachiningParams pair.
     Tool            currentTool() const;
@@ -77,6 +89,13 @@ private:
     QPlainTextEdit* m_gcode    = nullptr;
     QLabel*         m_summary  = nullptr;
     QLabel*         m_contourLabel = nullptr;
+
+    GCodeHighlighter* m_highlighter = nullptr;
+    QTimer*           m_debounce    = nullptr;
+
+    // True while the constructor / reset writes values into the widgets, so the
+    // auto-update signal handlers do not fire in the middle of setup.
+    bool m_suppressAutoUpdate = false;
 };
 
 } // namespace cam
