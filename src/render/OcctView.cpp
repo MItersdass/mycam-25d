@@ -35,6 +35,34 @@ void ContourPreview::setContour(const Contour& contour)
     update();
 }
 
+void ContourPreview::setHoles(const std::vector<Contour>& holes)
+{
+    m_holes.clear();
+    m_holes.reserve(static_cast<int>(holes.size()));
+
+    for (const Contour& h : holes)
+    {
+        QVector<QPointF> loop;
+        loop.reserve(static_cast<int>(h.size()));
+        for (const Point2& p : h)
+            loop.append(QPointF(p.x, p.y));
+        if (loop.size() >= 2)
+            m_holes.append(loop);
+    }
+
+    computeBounds();
+    fitToData();
+    update();
+}
+
+void ContourPreview::setHolesVisible(bool visible)
+{
+    if (m_holesVisible == visible)
+        return;
+    m_holesVisible = visible;
+    update();
+}
+
 void ContourPreview::setToolpath(const Toolpath& path)
 {
     m_path.clear();
@@ -56,14 +84,6 @@ void ContourPreview::setToolpath(const Toolpath& path)
 
     computeBounds();
     fitToData();
-    update();
-}
-
-void ContourPreview::clearData()
-{
-    m_contour.clear();
-    m_path.clear();
-    m_hasData = false;
     update();
 }
 
@@ -92,6 +112,8 @@ void ContourPreview::computeBounds()
     };
 
     extend(m_contour);
+    for (const QVector<QPointF>& loop : m_holes)
+        extend(loop);
     extend(m_path);
 
     if (m_hasData && (m_maxX - m_minX) < 1e-9 && (m_maxY - m_minY) < 1e-9)
@@ -168,6 +190,35 @@ void ContourPreview::paintEvent(QPaintEvent* /*event*/)
         p.drawLine(QPointF(o.x(), 0), QPointF(o.x(), height()));
     }
 
+    // ---- holes: drawn as dashed loops, and punched out of the filled area ----
+    if (m_holesVisible && !m_holes.isEmpty())
+    {
+        // Build every hole as a path so the fill of the part can be subtracted.
+        QVector<QPainterPath> holePaths;
+        holePaths.reserve(m_holes.size());
+
+        for (const QVector<QPointF>& loop : m_holes)
+        {
+            if (loop.size() < 2)
+                continue;
+
+            QPainterPath hp;
+            hp.moveTo(toScreen(loop.front()));
+            for (int i = 1; i < loop.size(); ++i)
+                hp.lineTo(toScreen(loop[i]));
+            hp.closeSubpath();
+            holePaths.append(hp);
+        }
+
+        // Dashed outline: an unmachined hole should read as "not cut yet".
+        p.setBrush(Qt::NoBrush);
+        QPen dashPen(QColor(232, 160, 72), 1.5, Qt::DashLine);
+        dashPen.setDashPattern({5.0, 4.0});
+        p.setPen(dashPen);
+        for (const QPainterPath& hp : holePaths)
+            p.drawPath(hp);
+    }
+
     // ---- part contour ----
     if (m_contour.size() >= 2)
     {
@@ -177,10 +228,26 @@ void ContourPreview::paintEvent(QPaintEvent* /*event*/)
             path.lineTo(toScreen(m_contour[i]));
         path.closeSubpath();
 
-        // filled area hint
+        // filled area hint, with holes subtracted via the even-odd rule
+        QPainterPath filled = path;
+        if (m_holesVisible)
+        {
+            for (const QVector<QPointF>& loop : m_holes)
+            {
+                if (loop.size() < 2)
+                    continue;
+                QPainterPath hp;
+                hp.moveTo(toScreen(loop.front()));
+                for (int i = 1; i < loop.size(); ++i)
+                    hp.lineTo(toScreen(loop[i]));
+                hp.closeSubpath();
+                filled = filled.subtracted(hp);
+            }
+        }
+
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(120, 128, 140, 40));
-        p.drawPath(path);
+        p.drawPath(filled);
 
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(QColor(190, 196, 206), 2.0));
@@ -211,10 +278,31 @@ void ContourPreview::paintEvent(QPaintEvent* /*event*/)
     QFont f = font();
     f.setPointSize(9);
     p.setFont(f);
-    p.drawText(rect().adjusted(10, 8, -10, -10), Qt::AlignLeft | Qt::AlignTop,
-               m_hasData ? QStringLiteral("轮廓 %1 点   刀路 %2 点   滚轮缩放 / 左键拖动平移")
-                               .arg(m_contour.size()).arg(m_path.size())
-                         : QStringLiteral("暂无数据"));
+
+    QString info;
+    if (m_hasData)
+    {
+        info = QStringLiteral("轮廓 %1 点").arg(m_contour.size());
+        if (!m_holes.isEmpty())
+            info += QStringLiteral("   孔 %1 个%2").arg(m_holes.size())
+                        .arg(m_holesVisible ? QString() : QStringLiteral("（已隐藏）"));
+        info += QStringLiteral("   刀路 %1 点   滚轮缩放 / 左键拖动平移").arg(m_path.size());
+    }
+    else
+    {
+        info = QStringLiteral("暂无数据");
+    }
+
+    p.drawText(rect().adjusted(10, 8, -10, -10), Qt::AlignLeft | Qt::AlignTop, info);
+}
+
+void ContourPreview::clearData()
+{
+    m_contour.clear();
+    m_holes.clear();
+    m_path.clear();
+    m_hasData = false;
+    update();
 }
 
 void ContourPreview::wheelEvent(QWheelEvent* event)

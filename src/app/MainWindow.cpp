@@ -541,6 +541,8 @@ void MainWindow::onResetToRectangle()
     m_modelMinZ     = 0.0;
     m_modelMaxZ     = 0.0;
 
+    m_preview->setHoles({});
+
     if (m_contourLabel)
         m_contourLabel->setText(QStringLiteral("当前轮廓：%1").arg(m_contourSource));
 
@@ -592,18 +594,25 @@ void MainWindow::onLoadStep()
     const ContourSelection sel = ContourExtractor::select(imported);
     QApplication::restoreOverrideCursor();
 
+    #ifdef MYCAM_HAS_OCCT
     if (!sel.ok)
     {
         QMessageBox::warning(this, QStringLiteral("轮廓提取失败"),
                              QString::fromStdString(sel.error));
         return;
     }
+#else
+    if (!sel.ok) return;
+#endif
 
     m_contour       = sel.outer;
     m_contourSource = QFileInfo(file).fileName();
     m_hasModel      = true;
     m_modelMinZ     = imported.minZ;
     m_modelMaxZ     = imported.maxZ;
+
+    // Show the holes that were found. They are drawn but not machined yet.
+    m_preview->setHoles(sel.holes);
 
     // Suggest a depth from the model: cut down to the model bottom.
     m_suppressAutoUpdate = true;
