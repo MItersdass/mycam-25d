@@ -31,31 +31,91 @@ message(STATUS "Qt6 version: ${Qt6_VERSION}")
 # Enable once OCCT is installed:
 #   cmake -S . -B build -DMYCAM_ENABLE_OCCT=ON
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Optional: OpenCASCADE (needed for STEP import and 3D display)
+#
+# Disabled by default so the project configures without OCCT.
+# A prebuilt OCCT is available in the FreeCAD LibPack; point MYCAM_OCCT_ROOT at
+# the extracted LibPack folder and enable the option:
+#
+#   cmake -S . -B build -DMYCAM_ENABLE_OCCT=ON ^
+#         -DMYCAM_OCCT_ROOT="D:/MyCAM-deps/LibPack/LibPack-26.3.0-v3.5.6-x64-Release"
+# ---------------------------------------------------------------------------
 option(MYCAM_ENABLE_OCCT "Build with OpenCASCADE (STEP import / 3D view)" OFF)
 
-# OCCT modules used: core geometry, STEP IO, visualization, viewer.
-# Listed so we can detect which ones the installed OCCT actually provides.
+set(MYCAM_OCCT_ROOT "" CACHE PATH "Root of a prebuilt OpenCASCADE / FreeCAD LibPack")
+
+# NOTE: OCCT 8.x renamed the STEP modules. TKSTEP / TKSTEPBase / TKSTEPAttr /
+# TKXDESTEP were merged into TKDESTEP. Older builds only have the TKSTEP names,
+# so we accept whichever set the installed package provides.
 set(OCCT_MODULES
     TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo
-    TKPrim TKBO TKBool TKSTEP TKSTEPBase TKSTEPAttr TKXDESTEP TKXSBase
-    TKService TKV3d TKOpenGl
+    TKPrim TKBO TKBool TKXSBase TKService TKV3d TKOpenGl
 )
+set(OCCT_STEP_MODULES_NEW TKDESTEP)
+set(OCCT_STEP_MODULES_OLD TKSTEP TKSTEPBase TKSTEPAttr TKXDESTEP)
 
 if(MYCAM_ENABLE_OCCT)
+    if(MYCAM_OCCT_ROOT AND EXISTS "${MYCAM_OCCT_ROOT}/cmake")
+        list(PREPEND CMAKE_PREFIX_PATH "${MYCAM_OCCT_ROOT}/cmake")
+    endif()
+
     find_package(OpenCASCADE REQUIRED)
     message(STATUS "OpenCASCADE version: ${OpenCASCADE_VERSION}")
+    message(STATUS "OpenCASCADE include: ${OpenCASCADE_INCLUDE_DIR}")
+    message(STATUS "OpenCASCADE library: ${OpenCASCADE_LIBRARY_DIR}")
 
+    # The FreeCAD LibPack exports bare module names (TKernel, TKMath, ...),
+    # while upstream OCCT exports namespaced targets (OpenCASCADE::TKernel).
+    # Resolve each module against whichever naming the package uses.
     set(OCCT_TARGETS)
+    set(_occt_missing)
+
     foreach(_lib ${OCCT_MODULES})
         if(TARGET OpenCASCADE::${_lib})
             list(APPEND OCCT_TARGETS OpenCASCADE::${_lib})
-        elseif(TARGET OpenCASCADE::OpenCASCADE_${_lib})
-            list(APPEND OCCT_TARGETS OpenCASCADE::OpenCASCADE_${_lib})
-        else()
-            message(WARNING "OCCT module ${_lib} not found; linking by raw name.")
+        elseif(TARGET ${_lib})
             list(APPEND OCCT_TARGETS ${_lib})
+        else()
+            list(APPEND _occt_missing ${_lib})
         endif()
     endforeach()
+
+    # STEP module: new name first, then the legacy set.
+    set(_step_found FALSE)
+    foreach(_lib ${OCCT_STEP_MODULES_NEW})
+        if(TARGET OpenCASCADE::${_lib})
+            list(APPEND OCCT_TARGETS OpenCASCADE::${_lib})
+            set(_step_found TRUE)
+            break()
+        elseif(TARGET ${_lib})
+            list(APPEND OCCT_TARGETS ${_lib})
+            set(_step_found TRUE)
+            break()
+        endif()
+    endforeach()
+    if(NOT _step_found)
+        foreach(_lib ${OCCT_STEP_MODULES_OLD})
+            if(TARGET OpenCASCADE::${_lib})
+                list(APPEND OCCT_TARGETS OpenCASCADE::${_lib})
+                set(_step_found TRUE)
+            elseif(TARGET ${_lib})
+                list(APPEND OCCT_TARGETS ${_lib})
+                set(_step_found TRUE)
+            endif()
+        endforeach()
+    endif()
+    if(NOT _step_found)
+        list(APPEND _occt_missing "STEP module (TKDESTEP or TKSTEP)")
+    endif()
+
+    if(_occt_missing)
+        message(FATAL_ERROR
+            "OpenCASCADE is missing required modules: ${_occt_missing}\n"
+            "Check MYCAM_OCCT_ROOT (currently '${MYCAM_OCCT_ROOT}').")
+    endif()
+
+    message(STATUS "OCCT link targets: ${OCCT_TARGETS}")
 else()
     message(STATUS "OpenCASCADE disabled (MYCAM_ENABLE_OCCT=OFF)")
     set(OCCT_TARGETS)
@@ -146,6 +206,11 @@ endif()
 
 if(MYCAM_ENABLE_OCCT)
     target_compile_definitions(MyCAM PRIVATE MYCAM_HAS_OCCT)
+
+    # OCCT headers live in a flat include directory (LibPack layout).
+    if(OpenCASCADE_INCLUDE_DIR)
+        target_include_directories(MyCAM PRIVATE ${OpenCASCADE_INCLUDE_DIR})
+    endif()
 endif()
 
 if(MSVC)
@@ -182,12 +247,79 @@ if(WIN32)
 endif()
 
 # ---------------------------------------------------------------------------
+# Deploy the OpenCASCADE runtime next to the exe.
+#
+# OCCT DLLs are not found through PATH when the exe is launched from Explorer,
+# so copy them beside MyCAM.exe after every build.
+# ---------------------------------------------------------------------------
+if(WIN32 AND MYCAM_ENABLE_OCCT)
+    # Derive the OCCT runtime directory. Prefer the explicitly provided LibPack
+    # root; fall back to walking up from the library/include directory that
+    # find_package reported (some OCCT builds do not export *_LIBRARY_DIR).
+    set(OCCT_BIN_DIR "")
+
+    if(MYCAM_OCCT_ROOT AND EXISTS "${MYCAM_OCCT_ROOT}/bin")
+        set(OCCT_BIN_DIR "${MYCAM_OCCT_ROOT}/bin")
+    elseif(OpenCASCADE_LIBRARY_DIR)
+        get_filename_component(_occt_lib "${OpenCASCADE_LIBRARY_DIR}" ABSOLUTE)
+        get_filename_component(_occt_root "${_occt_lib}" DIRECTORY)
+        if(EXISTS "${_occt_root}/bin")
+            set(OCCT_BIN_DIR "${_occt_root}/bin")
+        endif()
+    elseif(OpenCASCADE_INCLUDE_DIR)
+        get_filename_component(_occt_inc "${OpenCASCADE_INCLUDE_DIR}" ABSOLUTE)
+        get_filename_component(_occt_root "${_occt_inc}" DIRECTORY)
+        if(EXISTS "${_occt_root}/bin")
+            set(OCCT_BIN_DIR "${_occt_root}/bin")
+        endif()
+    endif()
+
+    if(OCCT_BIN_DIR)
+        # The FreeCAD LibPack bin folder also contains Boost, Qt tools and the
+        # whole FreeCAD runtime (500+ files). We only need the OCCT toolkits,
+        # which are named TK<Capital>*.dll (tk86 / tk86t are the Tcl stubs).
+        #
+        # NOTE: CMake's file(GLOB) has no character-class support, so glob
+        # everything and filter the filenames here.
+        file(GLOB _occt_all_dlls "${OCCT_BIN_DIR}/*.dll")
+
+        set(_occt_dlls)
+        foreach(_f ${_occt_all_dlls})
+            get_filename_component(_name "${_f}" NAME)
+            # OCCT toolkits all start with "TK". The only look-alikes in the
+            # LibPack are the Tcl/Tk stubs (tk86.dll, tk86t.dll), which are
+            # lowercase and must not be copied.
+            if(_name MATCHES "^TK.*\\.dll$")
+                list(APPEND _occt_dlls "${_f}")
+            endif()
+        endforeach()
+
+        list(LENGTH _occt_dlls _occt_dll_count)
+        message(STATUS "Deploying ${_occt_dll_count} OpenCASCADE DLLs from ${OCCT_BIN_DIR}")
+
+        foreach(_dll ${_occt_dlls})
+            add_custom_command(TARGET MyCAM POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${_dll}"
+                        "$<TARGET_FILE_DIR:MyCAM>"
+            )
+        endforeach()
+    else()
+        message(WARNING "Could not locate the OCCT runtime directory (bin).")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 message(STATUS "----------------------------------------------------------")
 message(STATUS "MyCAM build configuration")
 message(STATUS "  Qt6              : ${Qt6_VERSION}")
 message(STATUS "  OpenCASCADE      : ${MYCAM_ENABLE_OCCT}")
+if(MYCAM_ENABLE_OCCT)
+    message(STATUS "  OCCT version     : ${OpenCASCADE_VERSION}")
+    message(STATUS "  OCCT root        : ${MYCAM_OCCT_ROOT}")
+endif()
 message(STATUS "  Clipper2         : ${MYCAM_ENABLE_CLIPPER2}")
 message(STATUS "  Output directory : ${CMAKE_BINARY_DIR}/bin")
 message(STATUS "----------------------------------------------------------")
