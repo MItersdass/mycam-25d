@@ -72,7 +72,7 @@ MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
 {
     setWindowTitle(QStringLiteral("MyCAM - 2.5D 轮廓铣"));
-    resize(1280, 780);
+    resize(1440, 860);
 
     buildUi();
     buildMenu();
@@ -174,23 +174,25 @@ void MainWindow::buildUi()
     m_summary->setWordWrap(true);
     m_summary->setStyleSheet(QStringLiteral("color:#8b929c;"));
     paramLayout->addWidget(m_summary);
-
     paramLayout->addStretch(1);
 
     auto* paramScroll = new QScrollArea(this);
     paramScroll->setWidget(paramPanel);
     paramScroll->setWidgetResizable(true);
-    paramScroll->setMinimumWidth(320);
-    paramScroll->setMaximumWidth(400);
+    paramScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    paramScroll->setMinimumWidth(300);
+    paramScroll->setMaximumWidth(380);
 
     // ---- centre: preview ----
     m_preview = new ContourPreview(this);
+    m_preview->setMinimumWidth(260);
 
     // ---- right: G-code ----
     m_gcode = new QPlainTextEdit(this);
     m_gcode->setReadOnly(true);
     m_gcode->setLineWrapMode(QPlainTextEdit::NoWrap);
-    m_gcode->setMinimumWidth(360);
+    m_gcode->setMinimumWidth(260);
+    m_gcode->setPlaceholderText(QStringLiteral("点击「生成刀路 && G 代码」后在这里显示"));
 
     QFont mono(QStringLiteral("Consolas"));
     mono.setStyleHint(QFont::Monospace);
@@ -198,14 +200,17 @@ void MainWindow::buildUi()
     m_gcode->setFont(mono);
 
     // ---- assemble ----
+    // Give the preview and the G-code pane equal stretch so neither is squeezed
+    // out when the window is narrow.
     auto* splitter = new QSplitter(Qt::Horizontal, this);
     splitter->addWidget(paramScroll);
     splitter->addWidget(m_preview);
     splitter->addWidget(m_gcode);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
-    splitter->setStretchFactor(2, 0);
-    splitter->setSizes({340, 560, 380});
+    splitter->setStretchFactor(2, 1);
+    splitter->setChildrenCollapsible(false);
+    splitter->setSizes({330, 480, 420});
 
     setCentralWidget(splitter);
     statusBar()->showMessage(QStringLiteral("就绪"));
