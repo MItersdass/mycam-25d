@@ -11,6 +11,9 @@
 // ContourToolpath / GCodeWriter directly. STEP import and the 3D view come next.
 
 #include <QMainWindow>
+#include <QString>
+
+#include "model/Tool.h"
 
 class QDoubleSpinBox;
 class QSpinBox;
@@ -42,6 +45,18 @@ private:
     void loadParametersIntoUi();
     void updateSummary();
 
+    // Reads the current parameters into a Tool / MachiningParams pair.
+    Tool            currentTool() const;
+    MachiningParams currentParams() const;
+
+    // Regenerates the toolpath and G-code from m_contour.
+    // Called after loading a contour or changing a parameter.
+    void regenerate(bool reportErrors);
+
+    // --- contour being machined ---
+    Contour m_contour;              // current part contour (CCW, implicitly closed)
+    QString m_contourSource;        // file name it came from, or "默认矩形"
+
     // --- parameter widgets ---
     QDoubleSpinBox* m_toolDiameter = nullptr;
     QSpinBox*       m_toolNumber   = nullptr;
@@ -61,7 +76,7 @@ private:
     ContourPreview* m_preview  = nullptr;
     QPlainTextEdit* m_gcode    = nullptr;
     QLabel*         m_summary  = nullptr;
-    QLabel*         m_status   = nullptr;
+    QLabel*         m_contourLabel = nullptr;
 };
 
 } // namespace cam

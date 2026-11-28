@@ -6,6 +6,7 @@
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -76,7 +77,16 @@ MainWindow::MainWindow(QWidget* parent)
 
     buildUi();
     buildMenu();
-    onResetToRectangle();
+
+    // Start with the default rectangle and generate immediately so the window
+    // opens with a usable preview and G-code instead of an empty view.
+    m_contour       = defaultContour();
+    m_contourSource = QStringLiteral("默认矩形 100x60");
+
+    if (m_contourLabel)
+        m_contourLabel->setText(QStringLiteral("当前轮廓：%1").arg(m_contourSource));
+
+    regenerate(false);
 }
 
 MainWindow::~MainWindow() = default;
@@ -172,8 +182,14 @@ void MainWindow::buildUi()
 
     m_summary = new QLabel(paramPanel);
     m_summary->setWordWrap(true);
-    m_summary->setStyleSheet(QStringLiteral("color:#8b929c;"));
+    m_summary->setStyleSheet(QStringLiteral("color:#555c66;"));
     paramLayout->addWidget(m_summary);
+
+    m_contourLabel = new QLabel(paramPanel);
+    m_contourLabel->setWordWrap(true);
+    m_contourLabel->setStyleSheet(QStringLiteral("color:#2c7a5c; font-weight:bold;"));
+    paramLayout->addWidget(m_contourLabel);
+
     paramLayout->addStretch(1);
 
     auto* paramScroll = new QScrollArea(this);
@@ -282,14 +298,18 @@ void MainWindow::loadParametersIntoUi()
 }
 
 // ---------------------------------------------------------------------------
-// Slots
+// Parameter access
 // ---------------------------------------------------------------------------
-void MainWindow::onGenerate()
+Tool MainWindow::currentTool() const
 {
     Tool tool;
     tool.number   = m_toolNumber->value();
     tool.diameter = m_toolDiameter->value();
+    return tool;
+}
 
+MachiningParams MainWindow::currentParams() const
+{
     MachiningParams params;
     params.spindleSpeed    = m_spindleSpeed->value();
     params.feedRate        = m_feedRate->value();
@@ -300,22 +320,43 @@ void MainWindow::onGenerate()
     params.cutDepth        = m_cutDepth->value();
     params.radialAllowance = m_allowance->value();
     params.climbMilling    = m_climbMilling->isChecked();
+    return params;
+}
 
-    const Contour contour = defaultContour();
+// ---------------------------------------------------------------------------
+// Core pipeline: contour -> toolpath -> G-code
+// ---------------------------------------------------------------------------
+void MainWindow::regenerate(bool reportErrors)
+{
+    if (m_contour.size() < 3)
+    {
+        m_preview->setContour(m_contour);
+        m_preview->setToolpath({});
+        m_gcode->clear();
+        if (reportErrors)
+            QMessageBox::warning(this, QStringLiteral("轮廓无效"),
+                                 QStringLiteral("轮廓至少需要 3 个点。"));
+        return;
+    }
+
+    const Tool            tool   = currentTool();
+    const MachiningParams params = currentParams();
 
     ContourToolpath toolpathGen;
     const ToolpathResult result =
-        toolpathGen.generate(contour, tool, params, TrimSide::Outside);
+        toolpathGen.generate(m_contour, tool, params, TrimSide::Outside);
 
-    m_preview->setContour(contour);
+    m_preview->setContour(m_contour);
 
     if (!result.ok)
     {
         m_preview->setToolpath({});
-        m_gcode->setPlainText(QString());
-        m_summary->setText(QStringLiteral("<span style='color:#e05c5c;'>生成失败：%1</span>")
-                               .arg(QString::fromLatin1(result.error)));
-        statusBar()->showMessage(QStringLiteral("生成失败"));
+        m_gcode->clear();
+        const QString err = QString::fromLatin1(result.error);
+        m_summary->setText(QStringLiteral("<span style='color:#c0392b;'>生成失败：%1</span>").arg(err));
+        statusBar()->showMessage(QStringLiteral("生成失败：%1").arg(err));
+        if (reportErrors)
+            QMessageBox::warning(this, QStringLiteral("生成失败"), err);
         return;
     }
 
@@ -334,7 +375,12 @@ void MainWindow::onGenerate()
     // Summary
     const std::vector<double> levels = planZLevels(params);
     m_summary->setText(
-        QStringLiteral("分层 %1 刀：%2 mm 深<br>刀路点数 %3<br>G 代码 %4 行")
+        QStringLiteral("轮廓：%1（%2 点）<br>"
+                       "分层 %3 刀，总深 %4 mm<br>"
+                       "刀路点数 %5<br>"
+                       "G 代码 %6 行")
+            .arg(m_contourSource)
+            .arg(m_contour.size())
             .arg(static_cast<int>(levels.size()))
             .arg(params.stockTopZ - params.finalZ, 0, 'f', 2)
             .arg(result.points.size())
@@ -343,6 +389,14 @@ void MainWindow::onGenerate()
     statusBar()->showMessage(QStringLiteral("已生成 - %1 层，%2 个刀位点")
                                  .arg(static_cast<int>(levels.size()))
                                  .arg(result.points.size()));
+}
+
+// ---------------------------------------------------------------------------
+// Slots
+// ---------------------------------------------------------------------------
+void MainWindow::onGenerate()
+{
+    regenerate(true);
 }
 
 void MainWindow::onLoadContour()
@@ -400,11 +454,31 @@ void MainWindow::onLoadContour()
         return;
     }
 
-    m_preview->setContour(contour);
+    // Store as the active contour and generate immediately, so the operator sees
+    // the result of loading a file without pressing a second button.
+    m_contour       = contour;
+    m_contourSource = QFileInfo(file).fileName();
+
     m_preview->setToolpath({});
+    regenerate(false);
+
+    if (m_contourLabel)
+        m_contourLabel->setText(QStringLiteral("当前轮廓：%1（%2 点）")
+                                    .arg(m_contourSource)
+                                    .arg(m_contour.size()));
+}
+
+void MainWindow::onResetToRectangle()
+{
+    m_contour       = defaultContour();
+    m_contourSource = QStringLiteral("默认矩形 100x60");
+
+    if (m_contourLabel)
+        m_contourLabel->setText(QStringLiteral("当前轮廓：%1").arg(m_contourSource));
+
     m_gcode->clear();
-    m_summary->setText(QStringLiteral("已载入 %1 个点，点击「生成刀路」").arg(contour.size()));
-    statusBar()->showMessage(QStringLiteral("轮廓已载入：%1 个点").arg(contour.size()));
+    regenerate(false);
+    statusBar()->showMessage(QStringLiteral("已重置为 100 x 60 矩形"));
 }
 
 void MainWindow::onSaveGCode()
@@ -439,18 +513,9 @@ void MainWindow::onSaveGCode()
     statusBar()->showMessage(QStringLiteral("已保存：%1").arg(file), 5000);
 }
 
-void MainWindow::onResetToRectangle()
-{
-    m_preview->setContour(defaultContour());
-    m_preview->setToolpath({});
-    m_gcode->clear();
-    m_summary->clear();
-    statusBar()->showMessage(QStringLiteral("已重置为 100 x 60 矩形"));
-}
-
 void MainWindow::updateSummary()
 {
-    // Reserved for incremental updates; currently refreshed in onGenerate().
+    // Reserved for incremental updates; currently refreshed in regenerate().
 }
 
 } // namespace cam

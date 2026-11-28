@@ -1,0 +1,8 @@
+# MyCAM contour sample: L shape, CCW
+# one "X,Y" pair per line, '#' starts a comment
+0,0
+100,0
+100,60
+40,60
+40,100
+0,100
