@@ -20,3 +20,6 @@ tests/build/
 *.ii
 nul.obj
 msbuild.log
+
+# --- 截图副本（应放在 docs/images）---
+/image*.png
