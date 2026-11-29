@@ -53,6 +53,11 @@ public:
     // Displays a toolpath as 3D lines: cuts solid cyan, rapids dashed grey.
     void setToolpath(const std::vector<PathSegment>& segments);
 
+    // Show or hide the G00 traverses. Hidden by default, because a traverse
+    // between two contours looks like the tool cutting across the part.
+    void setRapidsVisible(bool visible);
+    bool rapidsVisible() const { return m_showRapids; }
+
     void clearAll();
     void fitAll();
 
@@ -80,6 +85,8 @@ private:
 
     struct Impl;
     std::unique_ptr<Impl> m_impl;
+
+    bool m_showRapids = false;
 };
 
 } // namespace cam

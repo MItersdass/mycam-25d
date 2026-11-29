@@ -291,14 +291,46 @@ void OcctViewer::setToolpath(const std::vector<PathSegment>& segments)
     if (rapidCount > 0)
     {
         Handle(AIS_Shape) obj = new AIS_Shape(rapidComp);
-        obj->SetColor(Quantity_Color(0.65, 0.67, 0.70, Quantity_TOC_RGB));
+        obj->SetColor(Quantity_Color(0.55, 0.58, 0.62, Quantity_TOC_RGB));
         obj->SetDisplayMode(AIS_WireFrame);
         obj->Attributes()->LineAspect()->SetWidth(1.0);
         obj->Attributes()->LineAspect()->SetTypeOfLine(Aspect_TOL_DASH);
         obj->SetZLayer(Graphic3d_ZLayerId_Topmost);
-        m_impl->context->Display(obj, Standard_False);
+
+        // Rapids are created but hidden by default: a traverse between two
+        // contours reads as the tool cutting across the part, which it is not.
+        // The 2D preview makes the same choice.
+        obj->SetTransparency(0.0);
+        if (m_showRapids)
+        {
+            m_impl->context->Display(obj, Standard_False);
+        }
+        else
+        {
+            m_impl->context->Display(obj, Standard_False);
+            m_impl->context->Erase(obj, Standard_False);
+        }
+
         m_impl->toolpathRapid = obj;
     }
+
+    redraw();
+}
+
+void OcctViewer::setRapidsVisible(bool visible)
+{
+    if (m_showRapids == visible)
+        return;
+
+    m_showRapids = visible;
+
+    if (!m_impl->initialized || m_impl->toolpathRapid.IsNull())
+        return;
+
+    if (visible)
+        m_impl->context->Display(m_impl->toolpathRapid, Standard_False);
+    else
+        m_impl->context->Erase(m_impl->toolpathRapid, Standard_False);
 
     redraw();
 }
