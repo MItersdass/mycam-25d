@@ -82,6 +82,32 @@ public:
                                               const Tool&                 tool,
                                               const MachiningParams&      params) const;
 
+    // Clears the material inside a closed contour (pocket milling).
+    //
+    // The area is filled with concentric offset loops:
+    //   loop 0 : the contour offset inward by (toolRadius + allowance)  - finishes the wall
+    //   loop k : loop (k-1) offset inward by `stepOver`
+    // Offset loops continue while they still enclose area, so the centre of the
+    // pocket is always reached. Each loop is machined over every Z level.
+    //
+    // stepOverRatio: fraction of the tool DIAMETER advanced per loop.
+    //                0.7 = 30% radial overlap (typical), 1.0 = full width.
+    //                Values below 0.2 are clamped: they make the path needlessly
+    //                long without improving the finish.
+    //
+    // The result's `annotated` path is ready for both the preview and the G-code
+    // writer.
+    MultiToolpathResult generatePocket(const Contour&         contour,
+                                       const Tool&            tool,
+                                       const MachiningParams& params,
+                                       double                 stepOverRatio = 0.7) const;
+
+    // Number of concentric loops a pocket needs, for UI feedback before cutting.
+    static int countPocketLoops(const Contour& contour,
+                                const Tool&    tool,
+                                const MachiningParams& params,
+                                double         stepOverRatio = 0.7);
+
     // Offsets a closed CCW contour by `distance`.
     // Negative values move the boundary inward (towards the part centre).
     // Returns an empty contour when the offset collapses the shape.

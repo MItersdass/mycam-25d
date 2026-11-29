@@ -283,4 +283,151 @@ MultiToolpathResult ContourToolpath::generateOuterAndHoles(const Contour&       
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// Pocket milling: concentric offset loops
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Sanitises the step-over ratio: 0.2 .. 1.0 of the tool diameter.
+double clampStepOver(double ratio)
+{
+    if (!(ratio > 0.0))          // also catches NaN
+        ratio = 0.7;
+    if (ratio < 0.2) ratio = 0.2;
+    if (ratio > 1.0) ratio = 1.0;
+    return ratio;
+}
+
+} // namespace
+
+int ContourToolpath::countPocketLoops(const Contour&         contour,
+                                      const Tool&            tool,
+                                      const MachiningParams& params,
+                                      double                 stepOverRatio)
+{
+    if (tool.diameter <= 0.0)
+        return 0;
+
+    Contour cur = removeDuplicates(makeCounterClockwise(contour));
+    if (cur.size() < 3)
+        return 0;
+
+    const double ratio    = clampStepOver(stepOverRatio);
+    const double wallDist = tool.radius() + params.radialAllowance;
+    const double stepOver = tool.diameter * ratio;
+
+    int loops = 0;
+
+    // Loop 0: finish the wall.
+    cur = offsetContour(cur, -wallDist);
+    if (cur.empty())
+        return 0;
+    ++loops;
+
+    // Further loops: step inward until the offset collapses.
+    // Guard against runaway loops for degenerate input.
+    const int kMaxLoops = 5000;
+    while (loops < kMaxLoops)
+    {
+        const Contour next = offsetContour(cur, -stepOver);
+        if (next.empty())
+            break;
+        cur = next;
+        ++loops;
+    }
+
+    return loops;
+}
+
+MultiToolpathResult ContourToolpath::generatePocket(const Contour&         contour,
+                                                    const Tool&            tool,
+                                                    const MachiningParams& params,
+                                                    double                 stepOverRatio) const
+{
+    MultiToolpathResult out;
+
+    const Contour base = removeDuplicates(makeCounterClockwise(contour));
+    if (!isUsable(base))
+    {
+        out.error = "pocket contour is degenerate (need >= 3 distinct points)";
+        return out;
+    }
+
+    if (tool.diameter <= 0.0)
+    {
+        out.error = "tool diameter must be > 0";
+        return out;
+    }
+
+    const std::vector<double> levels = planZLevels(params);
+    if (levels.empty())
+    {
+        out.error = "invalid Z range";
+        return out;
+    }
+
+    const double ratio    = clampStepOver(stepOverRatio);
+    const double wallDist = tool.radius() + params.radialAllowance;
+    const double stepOver = tool.diameter * ratio;
+    const double rapidZ   = params.safeZ + params.retractClearance;
+
+    // Build the concentric loops first, then emit the path.
+    std::vector<Contour> loops;
+
+    Contour cur = offsetContour(base, -wallDist);
+    if (cur.empty())
+    {
+        out.error = "tool does not fit inside the pocket";
+        return out;
+    }
+    loops.push_back(cur);
+
+    const int kMaxLoops = 5000;
+    while (static_cast<int>(loops.size()) < kMaxLoops)
+    {
+        const Contour next = offsetContour(cur, -stepOver);
+        if (next.empty())
+            break;
+        cur = next;
+        loops.push_back(cur);
+    }
+
+    // Emit the path: for every Z level, every loop.
+    auto add = [&out](double x, double y, double z, Motion motion)
+    {
+        out.points.push_back(Point3{x, y, z});
+        out.annotated.push_back(PathPoint{Point3{x, y, z}, motion});
+    };
+
+    for (double z : levels)
+    {
+        for (const Contour& loop : loops)
+        {
+            if (loop.size() < 3)
+                continue;
+
+            const Point2 start = loop.front();
+            const std::size_t m = loop.size();
+
+            // Position above the loop start, plunge, cut the loop, retract.
+            add(start.x, start.y, rapidZ, Motion::Rapid);
+            add(start.x, start.y, z, Motion::Plunge);
+
+            for (std::size_t i = 1; i < m; ++i)
+                add(loop[i].x, loop[i].y, z, Motion::Cut);
+
+            // Close the loop.
+            add(start.x, start.y, z, Motion::Cut);
+            add(start.x, start.y, rapidZ, Motion::Rapid);
+        }
+    }
+
+    out.ok        = true;
+    out.passes    = static_cast<int>(levels.size());
+    out.contours  = static_cast<int>(loops.size());
+    out.emptyHoles = 0;
+    return out;
+}
+
 } // namespace cam

@@ -22,6 +22,7 @@ class QPlainTextEdit;
 class QLabel;
 class QTimer;
 class QTabWidget;
+class QComboBox;
 
 namespace cam {
 
@@ -94,6 +95,8 @@ private:
     QSpinBox*       m_programNo    = nullptr;
     QCheckBox*      m_climbMilling = nullptr;
     QCheckBox*      m_useG54       = nullptr;
+    QComboBox*      m_strategy     = nullptr;   // 轮廓铣 / 挖腔
+    QDoubleSpinBox* m_stepOver     = nullptr;   // 挖腔步距（% 刀具直径）
 
     // --- output widgets ---
     ContourPreview* m_preview  = nullptr;

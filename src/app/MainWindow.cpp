@@ -164,6 +164,51 @@ void MainWindow::buildUi()
         paramLayout->addWidget(box);
     }
 
+    // Strategy group
+    {
+        auto* box = new QGroupBox(QStringLiteral("加工策略"), paramPanel);
+        auto* form = new QFormLayout(box);
+
+        m_strategy = new QComboBox(box);
+        m_strategy->addItem(QStringLiteral("轮廓铣（只切边）"), 0);
+        m_strategy->addItem(QStringLiteral("挖腔（掏空内部）"), 1);
+
+        m_stepOver = makeDoubleSpin(box, 20.0, 100.0, 5.0, 0, QStringLiteral(" % 直径"));
+
+        form->addRow(QStringLiteral("方式"), m_strategy);
+        form->addRow(QStringLiteral("步距"), m_stepOver);
+
+        paramLayout->addWidget(box);
+    }
+
+    // Strategy group
+    {
+        auto* box = new QGroupBox(QStringLiteral("加工策略"), paramPanel);
+        auto* form = new QFormLayout(box);
+
+        m_strategy = new QComboBox(box);
+        m_strategy->addItem(QStringLiteral("轮廓铣（只切边）"), 0);
+        m_strategy->addItem(QStringLiteral("挖腔（掏空内部）"), 1);
+
+        m_stepOver = makeDoubleSpin(box, 20.0, 100.0, 5.0, 0, QStringLiteral(" % 直径"));
+        m_stepOver->setValue(70.0);
+
+        form->addRow(QStringLiteral("方式"), m_strategy);
+        form->addRow(QStringLiteral("步距"), m_stepOver);
+
+        paramLayout->addWidget(box);
+
+        // Step-over only matters for pockets.
+        auto syncStepOver = [this]()
+        {
+            if (m_stepOver)
+                m_stepOver->setEnabled(m_strategy->currentData().toInt() == 1);
+        };
+        connect(m_strategy, &QComboBox::currentIndexChanged,
+                this, [syncStepOver](int) { syncStepOver(); });
+        syncStepOver();
+    }
+
     // Output group
     {
         auto* box = new QGroupBox(QStringLiteral("输出"), paramPanel);
@@ -272,9 +317,11 @@ void MainWindow::connectAutoUpdate()
 {
     // Spin boxes: valueChanged fires while typing / spinning.
     for (QDoubleSpinBox* box : {m_toolDiameter, m_feedRate, m_plungeFeed, m_safeZ,
-                                m_stockTopZ, m_finalZ, m_cutDepth, m_allowance})
+                                m_stockTopZ, m_finalZ, m_cutDepth, m_allowance,
+                                m_stepOver})
     {
-        connect(box, &QDoubleSpinBox::valueChanged, this, &MainWindow::scheduleRegenerate);
+        if (box)
+            connect(box, &QDoubleSpinBox::valueChanged, this, &MainWindow::scheduleRegenerate);
     }
     for (QSpinBox* box : {m_toolNumber, m_spindleSpeed})
     {
@@ -286,6 +333,14 @@ void MainWindow::connectAutoUpdate()
 
     connect(m_climbMilling, &QCheckBox::toggled, this, &MainWindow::scheduleRegenerate);
     connect(m_useG54,       &QCheckBox::toggled, this, &MainWindow::scheduleRegenerate);
+
+    // Switching between contour milling and pocket milling changes the whole
+    // toolpath, so it must regenerate too.
+    if (m_strategy)
+    {
+        connect(m_strategy, &QComboBox::currentIndexChanged,
+                this, &MainWindow::scheduleRegenerate);
+    }
 }
 
 void MainWindow::scheduleRegenerate()
@@ -419,9 +474,13 @@ void MainWindow::regenerate(bool reportErrors)
     const Tool            tool   = currentTool();
     const MachiningParams params = currentParams();
 
+    const bool pocketMode = m_strategy && m_strategy->currentData().toInt() == 1;
+    const double stepOver = m_stepOver ? (m_stepOver->value() / 100.0) : 0.7;
+
     ContourToolpath toolpathGen;
     const MultiToolpathResult result =
-        toolpathGen.generateOuterAndHoles(m_contour, m_holes, tool, params);
+        pocketMode ? toolpathGen.generatePocket(m_contour, tool, params, stepOver)
+                   : toolpathGen.generateOuterAndHoles(m_contour, m_holes, tool, params);
 
     m_preview->setContour(m_contour);
 
@@ -475,20 +534,28 @@ void MainWindow::regenerate(bool reportErrors)
     // Summary
     const std::vector<double> levels = planZLevels(params);
     QString summary = QStringLiteral("轮廓：%1（%2 点）<br>"
-                                     "分层 %3 刀，总深 %4 mm<br>"
-                                     "加工轮廓 %5 条")
+                                     "分层 %3 刀，总深 %4 mm<br>")
                           .arg(m_contourSource)
                           .arg(m_contour.size())
                           .arg(static_cast<int>(levels.size()))
-                          .arg(params.stockTopZ - params.finalZ, 0, 'f', 2)
-                          .arg(result.contours);
+                          .arg(params.stockTopZ - params.finalZ, 0, 'f', 2);
 
-    if (!m_holes.empty())
+    if (pocketMode)
     {
-        summary += QStringLiteral("（含孔 %1 个）").arg(m_holes.size() - result.emptyHoles);
-        if (result.emptyHoles > 0)
-            summary += QStringLiteral("<br><span style='color:#c0392b;'>%1 个孔太小，刀具无法进入，已跳过</span>")
-                           .arg(result.emptyHoles);
+        summary += QStringLiteral("挖腔：%1 圈（步距 %2% 直径）")
+                       .arg(result.contours)
+                       .arg(m_stepOver ? m_stepOver->value() : 70.0, 0, 'f', 0);
+    }
+    else
+    {
+        summary += QStringLiteral("加工轮廓 %1 条").arg(result.contours);
+        if (!m_holes.empty())
+        {
+            summary += QStringLiteral("（含孔 %1 个）").arg(m_holes.size() - result.emptyHoles);
+            if (result.emptyHoles > 0)
+                summary += QStringLiteral("<br><span style='color:#c0392b;'>%1 个孔太小，刀具无法进入，已跳过</span>")
+                               .arg(result.emptyHoles);
+        }
     }
 
     summary += QStringLiteral("<br>刀路点数 %1<br>G 代码 %2 行")
@@ -497,7 +564,7 @@ void MainWindow::regenerate(bool reportErrors)
 
     m_summary->setText(summary);
 
-    statusBar()->showMessage(QStringLiteral("已生成 - %1 条轮廓，%2 层，%3 个刀位点")
+    statusBar()->showMessage(QStringLiteral("已生成 - %1 条路径，%2 层，%3 个刀位点")
                                  .arg(result.contours)
                                  .arg(static_cast<int>(levels.size()))
                                  .arg(result.points.size()));
