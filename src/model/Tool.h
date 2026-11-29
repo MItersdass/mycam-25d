@@ -100,6 +100,67 @@ inline Contour makeCounterClockwise(const Contour& c)
     return c;
 }
 
+// ---------------------------------------------------------------------------
+// Point-in-polygon and segment tests
+//
+// Used by pocket milling to keep the tool centre out of holes.
+// ---------------------------------------------------------------------------
+
+// True when point p lies strictly inside the closed polygon.
+// Uses the even-odd ray casting rule; points exactly on an edge are treated as
+// outside (callers inflate their test polygons slightly if they care).
+inline bool pointInPolygon(const Point2& p, const Contour& poly)
+{
+    const std::size_t n = poly.size();
+    if (n < 3)
+        return false;
+
+    bool inside = false;
+    for (std::size_t i = 0, j = n - 1; i < n; j = i++)
+    {
+        const Point2& a = poly[i];
+        const Point2& b = poly[j];
+
+        const bool straddles = ((a.y > p.y) != (b.y > p.y));
+        if (!straddles)
+            continue;
+
+        // x coordinate of the edge at height p.y
+        const double xCross = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+        if (p.x < xCross)
+            inside = !inside;
+    }
+    return inside;
+}
+
+// True when the open segment a-b intersects the closed polygon's edges.
+inline bool segmentHitsPolygon(const Point2& a, const Point2& b, const Contour& poly)
+{
+    const std::size_t n = poly.size();
+    if (n < 3)
+        return false;
+
+    const Point2 r = b - a;
+
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const Point2& c = poly[i];
+        const Point2& d = poly[(i + 1) % n];
+        const Point2 s = d - c;
+
+        const double denom = cross(r, s);
+        if (std::fabs(denom) < 1e-12)
+            continue;   // parallel
+
+        const double t = cross(c - a, s) / denom;   // along a-b
+        const double u = cross(c - a, r) / denom;   // along c-d
+
+        if (t > 1e-9 && t < 1.0 - 1e-9 && u > 1e-9 && u < 1.0 - 1e-9)
+            return true;
+    }
+    return false;
+}
+
 // Removes consecutive duplicate points, including a duplicated closing point.
 inline Contour removeDuplicates(const Contour& in)
 {

@@ -102,6 +102,19 @@ public:
                                        const MachiningParams& params,
                                        double                 stepOverRatio = 0.7) const;
 
+    // Same as generatePocket() but keeps the tool out of the given islands
+    // (holes inside the pocket).
+    //
+    // Approach: every offset loop is clipped against the islands. Walk the loop
+    // point by point; when a segment would enter an island, cut the loop there
+    // and resume once the path is clear again. The tool radius is added to the
+    // islands first, so the cutter body - not just its centre - stays clear.
+    MultiToolpathResult generatePocketAvoiding(const Contour&              contour,
+                                               const std::vector<Contour>& islands,
+                                               const Tool&                 tool,
+                                               const MachiningParams&      params,
+                                               double                      stepOverRatio = 0.7) const;
+
     // Number of concentric loops a pocket needs, for UI feedback before cutting.
     static int countPocketLoops(const Contour& contour,
                                 const Tool&    tool,

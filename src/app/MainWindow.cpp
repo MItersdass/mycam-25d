@@ -174,23 +174,6 @@ void MainWindow::buildUi()
         m_strategy->addItem(QStringLiteral("挖腔（掏空内部）"), 1);
 
         m_stepOver = makeDoubleSpin(box, 20.0, 100.0, 5.0, 0, QStringLiteral(" % 直径"));
-
-        form->addRow(QStringLiteral("方式"), m_strategy);
-        form->addRow(QStringLiteral("步距"), m_stepOver);
-
-        paramLayout->addWidget(box);
-    }
-
-    // Strategy group
-    {
-        auto* box = new QGroupBox(QStringLiteral("加工策略"), paramPanel);
-        auto* form = new QFormLayout(box);
-
-        m_strategy = new QComboBox(box);
-        m_strategy->addItem(QStringLiteral("轮廓铣（只切边）"), 0);
-        m_strategy->addItem(QStringLiteral("挖腔（掏空内部）"), 1);
-
-        m_stepOver = makeDoubleSpin(box, 20.0, 100.0, 5.0, 0, QStringLiteral(" % 直径"));
         m_stepOver->setValue(70.0);
 
         form->addRow(QStringLiteral("方式"), m_strategy);
@@ -201,7 +184,7 @@ void MainWindow::buildUi()
         // Step-over only matters for pockets.
         auto syncStepOver = [this]()
         {
-            if (m_stepOver)
+            if (m_stepOver && m_strategy)
                 m_stepOver->setEnabled(m_strategy->currentData().toInt() == 1);
         };
         connect(m_strategy, &QComboBox::currentIndexChanged,
@@ -479,7 +462,7 @@ void MainWindow::regenerate(bool reportErrors)
 
     ContourToolpath toolpathGen;
     const MultiToolpathResult result =
-        pocketMode ? toolpathGen.generatePocket(m_contour, tool, params, stepOver)
+        pocketMode ? toolpathGen.generatePocketAvoiding(m_contour, m_holes, tool, params, stepOver)
                    : toolpathGen.generateOuterAndHoles(m_contour, m_holes, tool, params);
 
     m_preview->setContour(m_contour);

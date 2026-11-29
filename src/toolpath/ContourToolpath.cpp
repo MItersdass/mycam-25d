@@ -430,4 +430,219 @@ MultiToolpathResult ContourToolpath::generatePocket(const Contour&         conto
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// Pocket milling that avoids islands (holes)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// True when the point is inside any island (islands are already inflated by the
+// tool radius, so this tests the cutter body, not just its centre).
+bool insideAnyIsland(const Point2& p, const std::vector<Contour>& islands)
+{
+    for (const Contour& isl : islands)
+    {
+        if (pointInPolygon(p, isl))
+            return true;
+    }
+    return false;
+}
+
+// True when the segment crosses an island boundary.
+bool hitsAnyIsland(const Point2& a, const Point2& b, const std::vector<Contour>& islands)
+{
+    for (const Contour& isl : islands)
+    {
+        if (segmentHitsPolygon(a, b, isl))
+            return true;
+    }
+    return false;
+}
+
+// Splits one closed loop into the sub-paths that stay clear of every island.
+//
+// The loop is walked point by point. A segment is kept while neither endpoint is
+// inside an island and the segment does not cross an island boundary; otherwise
+// the current sub-path is closed and a new one starts at the next clear point.
+std::vector<Contour> clipLoopAgainstIslands(const Contour&              loop,
+                                            const std::vector<Contour>& islands)
+{
+    std::vector<Contour> pieces;
+
+    const std::size_t m = loop.size();
+    if (m < 3)
+        return pieces;
+
+    if (islands.empty())
+    {
+        pieces.push_back(loop);
+        return pieces;
+    }
+
+    Contour current;
+
+    auto flush = [&pieces, &current]()
+    {
+        if (current.size() >= 3)
+            pieces.push_back(current);
+        current.clear();
+    };
+
+    // Walk the loop, then wrap around to close it.
+    for (std::size_t step = 0; step < m; ++step)
+    {
+        const Point2& a = loop[step];
+        const Point2& b = loop[(step + 1) % m];
+
+        const bool aClear = !insideAnyIsland(a, islands);
+        const bool bClear = !insideAnyIsland(b, islands);
+
+        if (aClear && bClear && !hitsAnyIsland(a, b, islands))
+        {
+            if (current.empty())
+                current.push_back(a);
+            current.push_back(b);
+        }
+        else
+        {
+            // Blocked: close the run that ended at `a`.
+            flush();
+            if (aClear)
+                current.push_back(a);
+        }
+    }
+
+    flush();
+
+    // A run that wrapped around the loop start is already contiguous, but the
+    // first and last pieces may actually belong together; joining them would be
+    // an optimisation, not a correctness issue, so they stay split.
+    return pieces;
+}
+
+} // namespace
+
+MultiToolpathResult ContourToolpath::generatePocketAvoiding(const Contour&              contour,
+                                                            const std::vector<Contour>& islands,
+                                                            const Tool&                 tool,
+                                                            const MachiningParams&      params,
+                                                            double                      stepOverRatio) const
+{
+    MultiToolpathResult out;
+
+    const Contour base = removeDuplicates(makeCounterClockwise(contour));
+    if (!isUsable(base))
+    {
+        out.error = "pocket contour is degenerate (need >= 3 distinct points)";
+        return out;
+    }
+
+    if (tool.diameter <= 0.0)
+    {
+        out.error = "tool diameter must be > 0";
+        return out;
+    }
+
+    const std::vector<double> levels = planZLevels(params);
+    if (levels.empty())
+    {
+        out.error = "invalid Z range";
+        return out;
+    }
+
+    const double ratio    = clampStepOver(stepOverRatio);
+    const double wallDist = tool.radius() + params.radialAllowance;
+    const double stepOver = tool.diameter * ratio;
+    const double rapidZ   = params.safeZ + params.retractClearance;
+
+    // Inflate the islands by the tool radius: clipping against the inflated
+    // shape keeps the whole cutter out, not only its centre.
+    std::vector<Contour> inflatedIslands;
+    inflatedIslands.reserve(islands.size());
+    for (const Contour& isl : islands)
+    {
+        const Contour clean = removeDuplicates(makeCounterClockwise(isl));
+        if (clean.size() < 3)
+            continue;
+
+        // Offsetting a CCW hole outward means a negative distance here, because
+        // offsetContour() moves counter-clockwise contours inward for negative
+        // values.
+        Contour grown = offsetContour(clean, -tool.radius());
+        if (grown.empty())
+            grown = clean;   // hole smaller than the tool: use it unchanged
+        inflatedIslands.push_back(grown);
+    }
+
+    // Concentric loops, then clipped against the islands.
+    std::vector<Contour> pieces;
+
+    Contour cur = offsetContour(base, -wallDist);
+    if (cur.empty())
+    {
+        out.error = "tool does not fit inside the pocket";
+        return out;
+    }
+
+    {
+        const std::vector<Contour> clipped = clipLoopAgainstIslands(cur, inflatedIslands);
+        pieces.insert(pieces.end(), clipped.begin(), clipped.end());
+    }
+
+    const int kMaxLoops = 5000;
+    int loopCount = 1;
+    while (loopCount < kMaxLoops)
+    {
+        const Contour next = offsetContour(cur, -stepOver);
+        if (next.empty())
+            break;
+        cur = next;
+        ++loopCount;
+
+        const std::vector<Contour> clipped = clipLoopAgainstIslands(cur, inflatedIslands);
+        pieces.insert(pieces.end(), clipped.begin(), clipped.end());
+    }
+
+    if (pieces.empty())
+    {
+        out.error = "every pocket loop is blocked by the islands";
+        return out;
+    }
+
+    // Emit the path.
+    auto add = [&out](double x, double y, double z, Motion motion)
+    {
+        out.points.push_back(Point3{x, y, z});
+        out.annotated.push_back(PathPoint{Point3{x, y, z}, motion});
+    };
+
+    for (double z : levels)
+    {
+        for (const Contour& piece : pieces)
+        {
+            if (piece.size() < 3)
+                continue;
+
+            const Point2 start = piece.front();
+            const std::size_t m = piece.size();
+
+            add(start.x, start.y, rapidZ, Motion::Rapid);
+            add(start.x, start.y, z, Motion::Plunge);
+
+            for (std::size_t i = 1; i < m; ++i)
+                add(piece[i].x, piece[i].y, z, Motion::Cut);
+
+            // Close the sub-path back to its own start.
+            add(start.x, start.y, z, Motion::Cut);
+            add(start.x, start.y, rapidZ, Motion::Rapid);
+        }
+    }
+
+    out.ok         = true;
+    out.passes     = static_cast<int>(levels.size());
+    out.contours   = static_cast<int>(pieces.size());
+    out.emptyHoles = 0;
+    return out;
+}
+
 } // namespace cam
