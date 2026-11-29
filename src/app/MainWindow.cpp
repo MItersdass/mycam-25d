@@ -27,6 +27,7 @@
 #include <QVBoxLayout>
 
 #include "app/GCodeHighlighter.h"
+#include "gcode/GCodeValidator.h"
 #include "gcode/GCodeWriter.h"
 #include "model/Tool.h"
 #include "render/OcctView.h"
@@ -65,6 +66,30 @@ QDoubleSpinBox* makeDoubleSpin(QWidget* parent, double min, double max,
     box->setSuffix(suffix);
     box->setKeyboardTracking(false);
     return box;
+}
+
+// Bounding box of a contour, grown by `margin` on every side.
+ValidationBounds contourBounds(const Contour& contour, double margin)
+{
+    ValidationBounds b;
+
+    if (contour.empty())
+        return b;
+
+    double minX = contour.front().x, maxX = contour.front().x;
+    double minY = contour.front().y, maxY = contour.front().y;
+
+    for (const Point2& p : contour)
+    {
+        minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+        minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
+    }
+
+    b.minX = minX - margin;
+    b.maxX = maxX + margin;
+    b.minY = minY - margin;
+    b.maxY = maxY + margin;
+    return b;
 }
 
 QSpinBox* makeSpin(QWidget* parent, int min, int max, int step, const QString& suffix)
@@ -212,11 +237,20 @@ void MainWindow::buildUi()
     auto* btnGen    = new QPushButton(QStringLiteral("生成刀路 && G 代码"), paramPanel);
     auto* btnSave   = new QPushButton(QStringLiteral("保存 G 代码"), paramPanel);
     auto* btnRect   = new QPushButton(QStringLiteral("重置为矩形"), paramPanel);
+    auto* btnCheck  = new QPushButton(QStringLiteral("校验 G 代码"), paramPanel);
     btnGen->setDefault(true);
     btnRow->addWidget(btnGen);
     btnRow->addWidget(btnSave);
+    btnRow->addWidget(btnCheck);
     btnRow->addWidget(btnRect);
     paramLayout->addLayout(btnRow);
+
+    m_validationLabel = new QLabel(paramPanel);
+    m_validationLabel->setWordWrap(true);
+    m_validationLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_validationLabel->setStyleSheet(
+        QStringLiteral("color:#2c7a5c; font-family:Consolas,monospace; font-size:11px;"));
+    paramLayout->addWidget(m_validationLabel);
 
     m_summary = new QLabel(paramPanel);
     m_summary->setWordWrap(true);
@@ -284,6 +318,7 @@ void MainWindow::buildUi()
 
     connect(btnGen,  &QPushButton::clicked, this, &MainWindow::onGenerate);
     connect(btnSave, &QPushButton::clicked, this, &MainWindow::onSaveGCode);
+    connect(btnCheck, &QPushButton::clicked, this, &MainWindow::onValidate);
     connect(btnRect, &QPushButton::clicked, this, &MainWindow::onResetToRectangle);
 
     // Parameter changes regenerate automatically (debounced).
@@ -755,6 +790,55 @@ void MainWindow::onLoadStep()
                              QStringLiteral("本次构建没有启用 OpenCASCADE，无法导入 STEP。\n"
                                             "请用 -DMYCAM_ENABLE_OCCT=ON 重新配置。"));
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// G-code validation
+// ---------------------------------------------------------------------------
+void MainWindow::onValidate()
+{
+    const QString text = m_gcode->toPlainText();
+    if (text.trimmed().isEmpty())
+    {
+        QMessageBox::information(this, QStringLiteral("没有内容"),
+                                 QStringLiteral("请先生成 G 代码再校验。"));
+        return;
+    }
+
+    const MachiningParams params = currentParams();
+    const Tool            tool   = currentTool();
+
+    // Allowed region: the contour's bounding box grown by the tool radius, so a
+    // tool centre that just touches the part edge is not flagged, plus the
+    // vertical band from the finished floor to the clearance plane.
+    ValidationBounds bounds = contourBounds(m_contour, tool.radius());
+    bounds.minZ      = params.finalZ;
+    bounds.maxZ      = params.safeZ + params.retractClearance;
+    bounds.stockTopZ = params.stockTopZ;
+
+    const ValidationResult result =
+        GCodeValidator::validate(text.toStdString(), bounds);
+
+    const std::string report = GCodeValidator::format(result);
+    const QString reportQ = QString::fromStdString(report);
+
+    if (result.ok && result.warningCount == 0)
+    {
+        m_validationLabel->setStyleSheet(
+            QStringLiteral("color:#2c7a5c; font-family:Consolas,monospace; font-size:11px;"));
+        m_validationLabel->setText(QStringLiteral("✔ ") + reportQ.trimmed());
+        statusBar()->showMessage(QStringLiteral("校验通过"), 5000);
+    }
+    else
+    {
+        m_validationLabel->setStyleSheet(
+            QStringLiteral("color:#c0392b; font-family:Consolas,monospace; font-size:11px;"));
+        m_validationLabel->setText(reportQ.trimmed());
+        statusBar()->showMessage(
+            QStringLiteral("校验发现 %1 个错误、%2 个警告")
+                .arg(result.errorCount)
+                .arg(result.warningCount), 8000);
+    }
 }
 
 void MainWindow::onSaveGCode()

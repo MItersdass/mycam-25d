@@ -191,7 +191,10 @@ ToolpathResult ContourToolpath::generate(const Contour&         contour,
     }
 
     // ---- 生成逐层刀路 ----
-    const double rapidZ = params.safeZ + params.retractClearance;
+    // 安全高度必须高于毛坯顶面，否则刀具会在材料内部做快速移动。
+    // 如果用户把 safeZ 设得低于 stockTopZ（例如顶面 10、安全高度 5），
+    // 抬刀点仍然要高于材料，取两者较大值再加退刀余量。
+    const double rapidZ = std::max(params.safeZ, params.stockTopZ) + params.retractClearance;
     const Point2 start  = centerPath.front();
     const std::size_t m = centerPath.size();
 
@@ -370,7 +373,7 @@ MultiToolpathResult ContourToolpath::generatePocket(const Contour&         conto
     const double ratio    = clampStepOver(stepOverRatio);
     const double wallDist = tool.radius() + params.radialAllowance;
     const double stepOver = tool.diameter * ratio;
-    const double rapidZ   = params.safeZ + params.retractClearance;
+    const double rapidZ   = std::max(params.safeZ, params.stockTopZ) + params.retractClearance;
 
     // Build the concentric loops first, then emit the path.
     std::vector<Contour> loops;
@@ -553,7 +556,7 @@ MultiToolpathResult ContourToolpath::generatePocketAvoiding(const Contour&      
     const double ratio    = clampStepOver(stepOverRatio);
     const double wallDist = tool.radius() + params.radialAllowance;
     const double stepOver = tool.diameter * ratio;
-    const double rapidZ   = params.safeZ + params.retractClearance;
+    const double rapidZ   = std::max(params.safeZ, params.stockTopZ) + params.retractClearance;
 
     // Inflate the islands by the tool radius: clipping against the inflated
     // shape keeps the whole cutter out, not only its centre.

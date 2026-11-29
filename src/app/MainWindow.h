@@ -46,6 +46,7 @@ private slots:
     void onLoadStep();
     void onSaveGCode();
     void onResetToRectangle();
+    void onValidate();
 
     // Fired by the debounce timer after a parameter changed.
     void onAutoRegenerate();
@@ -103,6 +104,7 @@ private:
     QPlainTextEdit* m_gcode    = nullptr;
     QLabel*         m_summary  = nullptr;
     QLabel*         m_contourLabel = nullptr;
+    QLabel*         m_validationLabel = nullptr;
     QTabWidget*     m_viewTabs = nullptr;
 
 #ifdef MYCAM_HAS_OCCT

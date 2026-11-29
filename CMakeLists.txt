@@ -164,6 +164,8 @@ list(APPEND APP_SOURCES
     src/toolpath/ContourToolpath.h
     src/gcode/GCodeWriter.cpp
     src/gcode/GCodeWriter.h
+    src/gcode/GCodeValidator.cpp
+    src/gcode/GCodeValidator.h
 )
 
 # 2D contour preview. Despite the file name, this implementation uses Qt only
