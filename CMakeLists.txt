@@ -122,25 +122,34 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Optional: Clipper2 (robust polygon offsetting for reflex shapes)
+# Clipper2 (robust polygon offsetting and boolean operations)
+#
+# Vendored under third_party/clipper2 so the project builds with no package
+# manager and no network access. Clipper2 needs no external dependencies.
+#
+# Enable with -DMYCAM_ENABLE_CLIPPER2=ON. Without it the hand-written miter
+# offset is used, which is only exact for convex contours.
 # ---------------------------------------------------------------------------
-option(MYCAM_ENABLE_CLIPPER2 "Build with Clipper2 polygon offsetting" OFF)
+option(MYCAM_ENABLE_CLIPPER2 "Build with the vendored Clipper2 library" ON)
+
+set(CLIPPER2_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/clipper2/include")
+set(CLIPPER2_SOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/clipper2/src/clipper.engine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/clipper2/src/clipper.offset.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/clipper2/src/clipper.rectclip.cpp
+)
 
 if(MYCAM_ENABLE_CLIPPER2)
-    find_package(Clipper2 CONFIG QUIET)
-    if(TARGET Clipper2::clipper2)
-        set(CLIPPER2_TARGET Clipper2::clipper2)
-    elseif(TARGET Clipper2::Clipper2)
-        set(CLIPPER2_TARGET Clipper2::Clipper2)
+    if(EXISTS "${CLIPPER2_INCLUDE_DIR}/clipper2/clipper.h")
+        message(STATUS "Clipper2: vendored at ${CLIPPER2_INCLUDE_DIR}")
     else()
-        message(WARNING "Clipper2 package found but no known target; disabling.")
-        set(CLIPPER2_TARGET "")
-        set(MYCAM_ENABLE_CLIPPER2 OFF CACHE BOOL "Build with Clipper2 polygon offsetting" FORCE)
+        message(FATAL_ERROR
+            "MYCAM_ENABLE_CLIPPER2 is ON but third_party/clipper2 is missing.\n"
+            "Expected: ${CLIPPER2_INCLUDE_DIR}/clipper2/clipper.h")
     endif()
-    message(STATUS "Clipper2 target: ${CLIPPER2_TARGET}")
 else()
-    set(CLIPPER2_TARGET "")
     message(STATUS "Clipper2 disabled (MYCAM_ENABLE_CLIPPER2=OFF)")
+    set(CLIPPER2_SOURCES)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -187,9 +196,17 @@ if(MYCAM_ENABLE_OCCT)
     )
 endif()
 
+if(MYCAM_ENABLE_CLIPPER2)
+    list(APPEND APP_SOURCES ${CLIPPER2_SOURCES})
+endif()
+
 add_executable(MyCAM ${APP_SOURCES})
 
 target_include_directories(MyCAM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+if(MYCAM_ENABLE_CLIPPER2)
+    target_include_directories(MyCAM PRIVATE ${CLIPPER2_INCLUDE_DIR})
+endif()
 
 target_link_libraries(MyCAM PRIVATE
     Qt6::Core
@@ -203,8 +220,7 @@ if(MYCAM_ENABLE_OCCT AND OCCT_TARGETS)
     target_link_libraries(MyCAM PRIVATE ${OCCT_TARGETS})
 endif()
 
-if(MYCAM_ENABLE_CLIPPER2 AND CLIPPER2_TARGET)
-    target_link_libraries(MyCAM PRIVATE ${CLIPPER2_TARGET})
+if(MYCAM_ENABLE_CLIPPER2)
     target_compile_definitions(MyCAM PRIVATE MYCAM_HAS_CLIPPER2)
 endif()
 

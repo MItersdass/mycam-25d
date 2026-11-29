@@ -125,15 +125,39 @@ public:
     // Negative values move the boundary inward (towards the part centre).
     // Returns an empty contour when the offset collapses the shape.
     //
-    // LIMITATION: this is a miter-join offset WITHOUT self-intersection cleanup.
-    // Convex contours are exact. A contour with REFLEX vertices (L shape, notch)
-    // can produce self-intersecting loops when offset inward; validate the
-    // result with offsetIsSimple() before cutting real material.
+    // With Clipper2 compiled in (MYCAM_HAS_CLIPPER2) this is a robust
+    // unioned offset: self-intersections are removed and a shape that splits
+    // into several pieces returns the largest one. Without Clipper2 it falls
+    // back to a hand-written miter join, which is only exact for convex input.
+    //
+    // Use offsetContourMulti() when the split pieces matter.
     static Contour offsetContour(const Contour& contour, double distance);
+
+    // Robust offset that keeps every resulting piece.
+    //
+    // With Clipper2 the result is the true offset outline, split into as many
+    // closed loops as the shape requires (an inward offset of an L shape can
+    // become two separate loops, or none if the tool does not fit).
+    // Without Clipper2 this simply wraps offsetContour().
+    //
+    // Pieces are returned with positive (counter-clockwise) winding and ordered
+    // by descending area.
+    static std::vector<Contour> offsetContourMulti(const Contour& contour, double distance);
+
+    // Subtracts the islands from a contour using Clipper2 boolean difference.
+    // Returns the surviving pieces (zero or more), largest first.
+    //
+    // Without Clipper2 this removes whole loops that intersect an island and
+    // keeps the rest unchanged, which is a coarse approximation.
+    static std::vector<Contour> subtractIslands(const Contour&              contour,
+                                                const std::vector<Contour>& islands);
 
     // Tests whether a closed polygon is simple (no self-intersections).
     // O(n^2); intended for validating offset results.
     static bool offsetIsSimple(const Contour& contour);
+
+    // True when this build uses Clipper2 for offsetting and booleans.
+    static bool hasClipper2();
 
 private:
     static bool isUsable(const Contour& c);

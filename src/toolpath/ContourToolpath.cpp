@@ -5,6 +5,10 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef MYCAM_HAS_CLIPPER2
+#include <clipper2/clipper.h>
+#endif
+
 namespace cam {
 namespace {
 
@@ -45,7 +49,166 @@ void appendPoint(Toolpath& path, double x, double y, double z)
 // ---------------------------------------------------------------------------
 // 轮廓偏置
 // ---------------------------------------------------------------------------
+
+#ifdef MYCAM_HAS_CLIPPER2
+
+namespace {
+
+// Converts cam geometry to Clipper2 and back.
+//
+// Clipper2's PathsD overload takes a "precision" argument: the number of decimal
+// digits preserved when it converts to 64-bit integers internally. 4 digits is
+// 0.1 micrometre, well beyond machine accuracy, and avoids the integer overflow
+// that a huge scale would cause.
+
+Clipper2Lib::PathD toClipper(const Contour& c)
+{
+    Clipper2Lib::PathD path;
+    path.reserve(c.size());
+    for (const Point2& p : c)
+        path.emplace_back(p.x, p.y);
+    return path;
+}
+
+Contour fromClipper(const Clipper2Lib::PathD& path)
+{
+    Contour c;
+    c.reserve(path.size());
+    for (const Clipper2Lib::PointD& p : path)
+        c.push_back(Point2{p.x, p.y});
+
+    c = removeDuplicates(c);
+    return makeCounterClockwise(c);
+}
+
+// Largest-first ordering, used everywhere pieces are returned.
+void sortByAreaDesc(std::vector<Contour>& pieces)
+{
+    std::stable_sort(pieces.begin(), pieces.end(),
+                     [](const Contour& a, const Contour& b)
+                     { return std::fabs(signedArea2(a)) > std::fabs(signedArea2(b)); });
+}
+
+} // namespace
+
+std::vector<Contour> ContourToolpath::offsetContourMulti(const Contour& contour,
+                                                         double         distance)
+{
+    std::vector<Contour> result;
+
+    const Contour clean = removeDuplicates(makeCounterClockwise(contour));
+    if (clean.size() < 3 || std::fabs(distance) < 1e-9)
+    {
+        if (!clean.empty())
+            result.push_back(clean);
+        return result;
+    }
+
+    const Clipper2Lib::PathsD in{ toClipper(clean) };
+
+    // JoinType::Miter keeps sharp corners sharp, matching what a real cutter
+    // does; EndType::Polygon closes the loop.
+    //
+    // Precision is the number of DECIMAL DIGITS kept by the integer conversion,
+    // not a scale factor: 4 gives 0.1 micrometre resolution, which is far below
+    // any real machine's positioning accuracy.
+    const Clipper2Lib::PathsD offset =
+        Clipper2Lib::InflatePaths(in, distance,
+                                  Clipper2Lib::JoinType::Miter,
+                                  Clipper2Lib::EndType::Polygon,
+                                  2.0,   // miter limit
+                                  4);    // precision: 4 decimal digits
+
+    for (const Clipper2Lib::PathD& p : offset)
+    {
+        Contour piece = fromClipper(p);
+        if (piece.size() >= 3 && std::fabs(signedArea2(piece)) > 1e-6)
+            result.push_back(piece);
+    }
+
+    sortByAreaDesc(result);
+    return result;
+}
+
+std::vector<Contour> ContourToolpath::subtractIslands(const Contour&              contour,
+                                                      const std::vector<Contour>& islands)
+{
+    std::vector<Contour> result;
+
+    const Contour subject = removeDuplicates(makeCounterClockwise(contour));
+    if (subject.size() < 3)
+        return result;
+
+    Clipper2Lib::PathsD subj{ toClipper(subject) };
+
+    Clipper2Lib::PathsD clip;
+    for (const Contour& isl : islands)
+    {
+        const Contour clean = removeDuplicates(makeCounterClockwise(isl));
+        if (clean.size() >= 3)
+            clip.push_back(toClipper(clean));
+    }
+
+    if (clip.empty())
+    {
+        result.push_back(subject);
+        return result;
+    }
+
+    const Clipper2Lib::PathsD diff =
+        Clipper2Lib::Difference(subj, clip, Clipper2Lib::FillRule::NonZero);
+
+    for (const Clipper2Lib::PathD& p : diff)
+    {
+        Contour piece = fromClipper(p);
+        if (piece.size() >= 3 && std::fabs(signedArea2(piece)) > 1e-6)
+            result.push_back(piece);
+    }
+
+    sortByAreaDesc(result);
+    return result;
+}
+
+bool ContourToolpath::hasClipper2()
+{
+    return true;
+}
+
+// Legacy single-contour offset backed by Clipper2: keeps the largest piece.
 Contour ContourToolpath::offsetContour(const Contour& contour, double distance)
+{
+    const std::vector<Contour> pieces = offsetContourMulti(contour, distance);
+    return pieces.empty() ? Contour{} : pieces.front();
+}
+
+#else  // !MYCAM_HAS_CLIPPER2
+
+namespace {
+
+// 计算顶点的 2D 法向量（指向轮廓外侧，假设轮廓为 CCW）。
+Point2 outwardNormalFallback(const Point2& prev, const Point2& cur, const Point2& next)
+{
+    const Point2 d1 = normalized(cur - prev);
+    const Point2 d2 = normalized(next - cur);
+
+    auto edgeRightNormal = [](const Point2& d) { return Point2{d.y, -d.x}; };
+
+    const Point2 n1 = edgeRightNormal(d1);
+    const Point2 n2 = edgeRightNormal(d2);
+
+    Point2 n = normalized(n1 + n2);
+    if (length(n) < 0.5)
+        n = n1;
+
+    const double cosHalf = std::max(dot(n, n1), 0.2);
+    const double miter   = 1.0 / cosHalf;
+    return n * miter;
+}
+
+} // namespace
+
+std::vector<Contour> ContourToolpath::offsetContourMulti(const Contour& contour,
+                                                         double         distance)
 {
     const Contour c = removeDuplicates(contour);
     if (c.size() < 3)
@@ -61,20 +224,49 @@ Contour ContourToolpath::offsetContour(const Contour& contour, double distance)
         const Point2& cur  = c[i];
         const Point2& next = c[(i + 1) % n];
 
-        // CCW 轮廓的外法向指向右侧（顺时针为正时为左），这里统一按外侧处理
-        const Point2 nrm = outwardNormal(prev, cur, next);
-
-        // distance > 0 → 向外偏移；distance < 0 → 向内偏移
+        const Point2 nrm = outwardNormalFallback(prev, cur, next);
         out.push_back(cur + nrm * distance);
     }
 
-    // 偏移后若面积反转或过小，说明形状被吃掉，判定失败
     const double area = signedArea2(out);
     if (std::fabs(area) < 1e-6 || area * signedArea2(c) <= 0.0)
         return {};
 
-    return out;
+    return { out };
 }
+
+std::vector<Contour> ContourToolpath::subtractIslands(const Contour&              contour,
+                                                      const std::vector<Contour>& islands)
+{
+    // Coarse fallback: drop the whole contour when it touches an island.
+    for (const Contour& isl : islands)
+    {
+        for (const Point2& p : contour)
+        {
+            if (pointInPolygon(p, isl))
+                return {};
+        }
+        for (std::size_t i = 0; i < contour.size(); ++i)
+        {
+            if (segmentHitsPolygon(contour[i], contour[(i + 1) % contour.size()], isl))
+                return {};
+        }
+    }
+    return { contour };
+}
+
+bool ContourToolpath::hasClipper2()
+{
+    return false;
+}
+
+Contour ContourToolpath::offsetContour(const Contour& contour, double distance)
+{
+    const std::vector<Contour> pieces = offsetContourMulti(contour, distance);
+    return pieces.empty() ? Contour{} : pieces.front();
+}
+
+#endif // MYCAM_HAS_CLIPPER2
 
 namespace {
 
@@ -568,29 +760,42 @@ MultiToolpathResult ContourToolpath::generatePocketAvoiding(const Contour&      
         if (clean.size() < 3)
             continue;
 
-        // Offsetting a CCW hole outward means a negative distance here, because
-        // offsetContour() moves counter-clockwise contours inward for negative
-        // values.
-        Contour grown = offsetContour(clean, -tool.radius());
+        // Growing a hole means offsetting its CCW outline outward, which is a
+        // positive distance for offsetContour().
+        const std::vector<Contour> grown = offsetContourMulti(clean, tool.radius());
         if (grown.empty())
-            grown = clean;   // hole smaller than the tool: use it unchanged
-        inflatedIslands.push_back(grown);
+            inflatedIslands.push_back(clean);   // hole smaller than the tool
+        else
+            inflatedIslands.push_back(grown.front());
     }
 
-    // Concentric loops, then clipped against the islands.
+    // Concentric loops, each clipped against the islands.
     std::vector<Contour> pieces;
 
-    Contour cur = offsetContour(base, -wallDist);
-    if (cur.empty())
+    // The first loop may itself split into several pieces (for example when the
+    // pocket is a thin ring around an island).
+    std::vector<Contour> firstLoops = offsetContourMulti(base, -wallDist);
+    if (firstLoops.empty())
     {
         out.error = "tool does not fit inside the pocket";
         return out;
     }
 
+    for (const Contour& loop : firstLoops)
     {
-        const std::vector<Contour> clipped = clipLoopAgainstIslands(cur, inflatedIslands);
+#ifdef MYCAM_HAS_CLIPPER2
+        // True boolean difference: the loop is cut open where it meets an
+        // island and the remaining pieces are returned.
+        const std::vector<Contour> clipped = subtractIslands(loop, inflatedIslands);
         pieces.insert(pieces.end(), clipped.begin(), clipped.end());
+#else
+        const std::vector<Contour> clipped = clipLoopAgainstIslands(loop, inflatedIslands);
+        pieces.insert(pieces.end(), clipped.begin(), clipped.end());
+#endif
     }
+
+    // Further loops step inward from the OUTERMOST first loop.
+    Contour cur = firstLoops.front();
 
     const int kMaxLoops = 5000;
     int loopCount = 1;
@@ -602,7 +807,11 @@ MultiToolpathResult ContourToolpath::generatePocketAvoiding(const Contour&      
         cur = next;
         ++loopCount;
 
+#ifdef MYCAM_HAS_CLIPPER2
+        const std::vector<Contour> clipped = subtractIslands(cur, inflatedIslands);
+#else
         const std::vector<Contour> clipped = clipLoopAgainstIslands(cur, inflatedIslands);
+#endif
         pieces.insert(pieces.end(), clipped.begin(), clipped.end());
     }
 
