@@ -21,11 +21,15 @@ class QCheckBox;
 class QPlainTextEdit;
 class QLabel;
 class QTimer;
+class QTabWidget;
 
 namespace cam {
 
 class ContourPreview;
 class GCodeHighlighter;
+#ifdef MYCAM_HAS_OCCT
+class OcctViewer;
+#endif
 
 class MainWindow : public QMainWindow
 {
@@ -96,6 +100,11 @@ private:
     QPlainTextEdit* m_gcode    = nullptr;
     QLabel*         m_summary  = nullptr;
     QLabel*         m_contourLabel = nullptr;
+    QTabWidget*     m_viewTabs = nullptr;
+
+#ifdef MYCAM_HAS_OCCT
+    OcctViewer*     m_viewer3d = nullptr;
+#endif
 
     GCodeHighlighter* m_highlighter = nullptr;
     QTimer*           m_debounce    = nullptr;
@@ -103,6 +112,9 @@ private:
     // True while the constructor / reset writes values into the widgets, so the
     // auto-update signal handlers do not fire in the middle of setup.
     bool m_suppressAutoUpdate = false;
+
+    // Path of the currently loaded STEP model, re-used to refresh the 3D view.
+    QString m_stepPath;
 };
 
 } // namespace cam

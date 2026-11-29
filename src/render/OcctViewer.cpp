@@ -1,0 +1,403 @@
+#include "render/OcctViewer.h"
+
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPaintEvent>
+#include <QResizeEvent>
+#include <QShowEvent>
+#include <QWheelEvent>
+
+#include <cmath>
+
+// OpenCASCADE
+#include <AIS_InteractiveContext.hxx>
+#include <AIS_Shape.hxx>
+#include <Aspect_DisplayConnection.hxx>
+#include <Aspect_NeutralWindow.hxx>
+#include <Aspect_TypeOfLine.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRep_Builder.hxx>
+#include <IFSelect_ReturnStatus.hxx>
+#include <OpenGl_GraphicDriver.hxx>
+#include <Prs3d_Drawer.hxx>
+#include <Prs3d_LineAspect.hxx>
+#include <Quantity_Color.hxx>
+#include <STEPControl_Reader.hxx>
+#include <TopoDS_Compound.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Shape.hxx>
+#include <V3d_TypeOfOrientation.hxx>
+#include <V3d_View.hxx>
+#include <V3d_Viewer.hxx>
+#include <Graphic3d_ZLayerId.hxx>
+#include <gp_Pnt.hxx>
+
+namespace cam {
+
+// ---------------------------------------------------------------------------
+struct OcctViewer::Impl
+{
+    Handle(AIS_InteractiveContext) context;
+    Handle(V3d_View)               view;
+    Handle(V3d_Viewer)             viewer;
+    Handle(Aspect_NeutralWindow)   window;
+
+    bool initialized = false;
+
+    Handle(AIS_Shape) modelShape;
+    Handle(AIS_Shape) toolpathCut;
+    Handle(AIS_Shape) toolpathRapid;
+
+    // interaction state
+    double lastX   = 0.0;
+    double lastY   = 0.0;
+    bool   rotating = false;
+    bool   panning  = false;
+};
+
+// ---------------------------------------------------------------------------
+OcctViewer::OcctViewer(QWidget* parent)
+    : QWidget(parent)
+    , m_impl(new Impl())
+{
+    setMinimumSize(320, 240);
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+    setAutoFillBackground(false);
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+
+    // OCCT paints into the native window itself; tell Qt not to composite it.
+    setAttribute(Qt::WA_PaintOnScreen, true);
+    setAttribute(Qt::WA_NativeWindow, true);
+
+    setStyleSheet(QStringLiteral("background-color:#1c1e22;"));
+}
+
+OcctViewer::~OcctViewer() = default;
+
+bool OcctViewer::isReady() const
+{
+    return m_impl && m_impl->initialized;
+}
+
+// ---------------------------------------------------------------------------
+// Initialisation
+// ---------------------------------------------------------------------------
+void OcctViewer::ensureInitialized()
+{
+    if (m_impl->initialized)
+        return;
+
+    if (width() <= 0 || height() <= 0)
+        return;
+
+    Handle(Aspect_DisplayConnection) disp = new Aspect_DisplayConnection();
+
+    Handle(OpenGl_GraphicDriver) driver = new OpenGl_GraphicDriver(disp);
+    // OCCT owns the swap on this window.
+    driver->SetBuffersNoSwap(Standard_False);
+
+    m_impl->viewer = new V3d_Viewer(driver);
+    m_impl->viewer->SetDefaultLights();
+    m_impl->viewer->SetLightOn();
+
+    m_impl->context = new AIS_InteractiveContext(m_impl->viewer);
+    m_impl->view = m_impl->viewer->CreateView();
+
+    m_impl->window = new Aspect_NeutralWindow();
+    m_impl->window->SetNativeHandle(
+        reinterpret_cast<Aspect_Drawable>(winId()));
+    m_impl->window->SetSize(width(), height());
+
+    if (!m_impl->window->IsMapped())
+        m_impl->window->Map();
+
+    m_impl->view->SetWindow(m_impl->window);
+
+    m_impl->view->SetBackgroundColor(
+        Quantity_Color(0.11, 0.12, 0.13, Quantity_TOC_RGB));
+    m_impl->view->TriedronDisplay(Aspect_TOTP_LEFT_LOWER,
+                                  Quantity_NOC_GRAY70, 0.08, V3d_ZBUFFER);
+    m_impl->view->SetProj(V3d_XposYnegZpos);
+
+    m_impl->initialized = true;
+
+    m_impl->view->MustBeResized();
+    m_impl->view->Redraw();
+}
+
+void OcctViewer::redraw()
+{
+    if (!m_impl->initialized || m_impl->view.IsNull())
+        return;
+    m_impl->view->Redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Qt events
+// ---------------------------------------------------------------------------
+void OcctViewer::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    ensureInitialized();
+}
+
+void OcctViewer::paintEvent(QPaintEvent* event)
+{
+    Q_UNUSED(event);
+
+    // The window is painted by OCCT. If it is not initialised yet (for example
+    // before the first show), fall back to a plain background so the widget is
+    // not left with garbage.
+    if (!m_impl->initialized)
+    {
+        ensureInitialized();
+        if (!m_impl->initialized)
+        {
+            QPainter p(this);
+            p.fillRect(rect(), QColor(0x1c, 0x1e, 0x22));
+        }
+        return;
+    }
+
+    redraw();
+}
+
+void OcctViewer::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+
+    if (!m_impl->initialized)
+    {
+        ensureInitialized();
+        return;
+    }
+
+    if (!m_impl->window.IsNull())
+        m_impl->window->SetSize(width(), height());
+    if (!m_impl->view.IsNull())
+    {
+        m_impl->view->MustBeResized();
+        m_impl->view->Redraw();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Model loading
+// ---------------------------------------------------------------------------
+QString OcctViewer::loadStep(const QString& filePath)
+{
+    ensureInitialized();
+    if (!m_impl->initialized)
+        return QStringLiteral("3D 视图尚未初始化（窗口尺寸为 0）");
+
+    STEPControl_Reader reader;
+    const IFSelect_ReturnStatus st = reader.ReadFile(filePath.toUtf8().constData());
+    if (st != IFSelect_RetDone)
+        return QStringLiteral("STEP 读取失败（状态码 %1）").arg(static_cast<int>(st));
+
+    reader.TransferRoots();
+    const TopoDS_Shape shape = reader.OneShape();
+    if (shape.IsNull())
+        return QStringLiteral("STEP 转换为空模型");
+
+    if (!m_impl->modelShape.IsNull())
+    {
+        m_impl->context->Remove(m_impl->modelShape, Standard_False);
+        m_impl->modelShape.Nullify();
+    }
+
+    m_impl->modelShape = new AIS_Shape(shape);
+    m_impl->modelShape->SetColor(
+        Quantity_Color(0.72, 0.74, 0.78, Quantity_TOC_RGB));
+
+    Handle(Prs3d_Drawer) drawer = m_impl->modelShape->Attributes();
+    if (!drawer.IsNull())
+    {
+        drawer->SetFaceBoundaryDraw(Standard_True);
+        drawer->FaceBoundaryAspect()->SetColor(
+            Quantity_Color(0.20, 0.23, 0.27, Quantity_TOC_RGB));
+        drawer->FaceBoundaryAspect()->SetWidth(1.0);
+    }
+
+    m_impl->context->Display(m_impl->modelShape, AIS_Shaded, -1, Standard_False);
+
+    fitAll();
+    return QString();
+}
+
+void OcctViewer::setToolpath(const std::vector<PathSegment>& segments)
+{
+    ensureInitialized();
+    if (!m_impl->initialized)
+        return;
+
+    // Rebuild everything: the model plus the two toolpath compounds.
+    m_impl->context->RemoveAll(Standard_False);
+
+    if (!m_impl->modelShape.IsNull())
+        m_impl->context->Display(m_impl->modelShape, AIS_Shaded, -1, Standard_False);
+
+    TopoDS_Compound cutComp;
+    BRep_Builder cutBuilder;
+    cutBuilder.MakeCompound(cutComp);
+
+    TopoDS_Compound rapidComp;
+    BRep_Builder rapidBuilder;
+    rapidBuilder.MakeCompound(rapidComp);
+
+    int cutCount   = 0;
+    int rapidCount = 0;
+
+    for (const PathSegment& s : segments)
+    {
+        const double dx = s.x2 - s.x1;
+        const double dy = s.y2 - s.y1;
+        const double dz = s.z2 - s.z1;
+        if (std::sqrt(dx * dx + dy * dy + dz * dz) < 1e-9)
+            continue;
+
+        const TopoDS_Edge edge =
+            BRepBuilderAPI_MakeEdge(gp_Pnt(s.x1, s.y1, s.z1),
+                                    gp_Pnt(s.x2, s.y2, s.z2)).Edge();
+
+        if (s.rapid)
+        {
+            rapidBuilder.Add(rapidComp, edge);
+            ++rapidCount;
+        }
+        else
+        {
+            cutBuilder.Add(cutComp, edge);
+            ++cutCount;
+        }
+    }
+
+    if (cutCount > 0)
+    {
+        Handle(AIS_Shape) obj = new AIS_Shape(cutComp);
+        obj->SetColor(Quantity_Color(0.10, 0.85, 1.00, Quantity_TOC_RGB));
+        obj->SetDisplayMode(AIS_WireFrame);
+        obj->Attributes()->LineAspect()->SetWidth(2.5);
+
+        // Draw the toolpath on top of the model: without this the lines are
+        // hidden inside the solid wherever their Z coincides with a face.
+        obj->SetZLayer(Graphic3d_ZLayerId_Topmost);
+
+        m_impl->context->Display(obj, Standard_False);
+        m_impl->toolpathCut = obj;
+    }
+
+    if (rapidCount > 0)
+    {
+        Handle(AIS_Shape) obj = new AIS_Shape(rapidComp);
+        obj->SetColor(Quantity_Color(0.65, 0.67, 0.70, Quantity_TOC_RGB));
+        obj->SetDisplayMode(AIS_WireFrame);
+        obj->Attributes()->LineAspect()->SetWidth(1.0);
+        obj->Attributes()->LineAspect()->SetTypeOfLine(Aspect_TOL_DASH);
+        obj->SetZLayer(Graphic3d_ZLayerId_Topmost);
+        m_impl->context->Display(obj, Standard_False);
+        m_impl->toolpathRapid = obj;
+    }
+
+    redraw();
+}
+
+void OcctViewer::clearAll()
+{
+    if (!m_impl->initialized)
+        return;
+
+    m_impl->context->RemoveAll(Standard_False);
+    m_impl->modelShape.Nullify();
+    m_impl->toolpathCut.Nullify();
+    m_impl->toolpathRapid.Nullify();
+    redraw();
+}
+
+void OcctViewer::fitAll()
+{
+    if (!m_impl->initialized || m_impl->view.IsNull())
+        return;
+
+    m_impl->view->FitAll(0.01, Standard_False);
+    m_impl->view->ZFitAll();
+    m_impl->view->Redraw();
+}
+
+// ---------------------------------------------------------------------------
+// Standard views
+// ---------------------------------------------------------------------------
+void OcctViewer::viewTop()       { if (m_impl->initialized) { m_impl->view->SetProj(V3d_Zpos);         fitAll(); } }
+void OcctViewer::viewFront()     { if (m_impl->initialized) { m_impl->view->SetProj(V3d_Yneg);         fitAll(); } }
+void OcctViewer::viewRight()     { if (m_impl->initialized) { m_impl->view->SetProj(V3d_Xpos);         fitAll(); } }
+void OcctViewer::viewIsometric() { if (m_impl->initialized) { m_impl->view->SetProj(V3d_XposYnegZpos);  fitAll(); } }
+
+// ---------------------------------------------------------------------------
+// Interaction
+// ---------------------------------------------------------------------------
+void OcctViewer::mousePressEvent(QMouseEvent* event)
+{
+    if (!m_impl->initialized)
+    {
+        QWidget::mousePressEvent(event);
+        return;
+    }
+
+    m_impl->lastX = event->position().x();
+    m_impl->lastY = event->position().y();
+
+    if (event->button() == Qt::LeftButton)
+        m_impl->rotating = true;
+    else if (event->button() == Qt::MiddleButton)
+        m_impl->panning = true;
+}
+
+void OcctViewer::mouseMoveEvent(QMouseEvent* event)
+{
+    if (!m_impl->initialized)
+        return;
+
+    const double x = event->position().x();
+    const double y = event->position().y();
+
+    if (m_impl->rotating)
+    {
+        m_impl->view->Rotation(x, y);
+        redraw();
+    }
+    else if (m_impl->panning)
+    {
+        m_impl->view->Pan(x - m_impl->lastX, m_impl->lastY - y);
+        m_impl->lastX = x;
+        m_impl->lastY = y;
+        redraw();
+    }
+}
+
+void OcctViewer::mouseReleaseEvent(QMouseEvent* event)
+{
+    Q_UNUSED(event);
+    m_impl->rotating = false;
+    m_impl->panning  = false;
+}
+
+void OcctViewer::wheelEvent(QWheelEvent* event)
+{
+    if (!m_impl->initialized)
+        return;
+
+    const int delta = event->angleDelta().y();
+    const double factor = (delta > 0) ? 1.15 : 1.0 / 1.15;
+    m_impl->view->SetZoom(factor, Standard_True);
+    redraw();
+    event->accept();
+}
+
+void OcctViewer::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    Q_UNUSED(event);
+    fitAll();
+}
+
+} // namespace cam

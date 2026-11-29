@@ -180,6 +180,8 @@ if(MYCAM_ENABLE_OCCT)
         src/geometry/StepImporter.h
         src/geometry/ContourExtractor.cpp
         src/geometry/ContourExtractor.h
+        src/render/OcctViewer.cpp
+        src/render/OcctViewer.h
     )
 endif()
 

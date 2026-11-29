@@ -20,6 +20,7 @@
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QStatusBar>
 #include <QTextStream>
 #include <QTimer>
@@ -34,6 +35,7 @@
 #ifdef MYCAM_HAS_OCCT
 #include "geometry/ContourExtractor.h"
 #include "geometry/StepImporter.h"
+#include "render/OcctViewer.h"
 #endif
 
 #include <cmath>
@@ -207,9 +209,19 @@ void MainWindow::buildUi()
     paramScroll->setMinimumWidth(300);
     paramScroll->setMaximumWidth(380);
 
-    // ---- centre: preview ----
+    // ---- centre: 2D preview + 3D view in tabs ----
     m_preview = new ContourPreview(this);
     m_preview->setMinimumWidth(260);
+
+    m_viewTabs = new QTabWidget(this);
+    m_viewTabs->addTab(m_preview, QStringLiteral("2D 刀路"));
+
+#ifdef MYCAM_HAS_OCCT
+    m_viewer3d = new OcctViewer(this);
+    m_viewTabs->addTab(m_viewer3d, QStringLiteral("3D 模型"));
+#endif
+
+    m_viewTabs->setMinimumWidth(260);
 
     // ---- right: G-code ----
     m_gcode = new QPlainTextEdit(this);
@@ -231,7 +243,7 @@ void MainWindow::buildUi()
     // out when the window is narrow.
     auto* splitter = new QSplitter(Qt::Horizontal, this);
     splitter->addWidget(paramScroll);
-    splitter->addWidget(m_preview);
+    splitter->addWidget(m_viewTabs);
     splitter->addWidget(m_gcode);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
@@ -426,6 +438,29 @@ void MainWindow::regenerate(bool reportErrors)
     }
 
     m_preview->setAnnotatedToolpath(result.annotated);
+
+#ifdef MYCAM_HAS_OCCT
+    // Mirror the same path in the 3D view.
+    if (m_viewer3d)
+    {
+        std::vector<OcctViewer::PathSegment> segs;
+        segs.reserve(result.annotated.size());
+
+        for (std::size_t i = 1; i < result.annotated.size(); ++i)
+        {
+            const PathPoint& a = result.annotated[i - 1];
+            const PathPoint& b = result.annotated[i];
+
+            OcctViewer::PathSegment s;
+            s.x1 = a.pos.x; s.y1 = a.pos.y; s.z1 = a.pos.z;
+            s.x2 = b.pos.x; s.y2 = b.pos.y; s.z2 = b.pos.z;
+            s.rapid = (b.motion == Motion::Rapid);
+            segs.push_back(s);
+        }
+
+        m_viewer3d->setToolpath(segs);
+    }
+#endif
 
     GCodeOptions options;
     options.programNumber = m_programNo->value();
@@ -624,10 +659,23 @@ void MainWindow::onLoadStep()
     m_hasModel      = true;
     m_modelMinZ     = imported.minZ;
     m_modelMaxZ     = imported.maxZ;
+    m_stepPath      = file;
 
     // Show the holes that were found; they are machined together with the outer
     // contour by regenerate().
     m_preview->setHoles(sel.holes);
+
+#ifdef MYCAM_HAS_OCCT
+    // Load the same STEP file into the 3D view.
+    if (m_viewer3d)
+    {
+        const QString err = m_viewer3d->loadStep(file);
+        if (!err.isEmpty())
+        {
+            statusBar()->showMessage(QStringLiteral("3D 视图加载失败：%1").arg(err), 8000);
+        }
+    }
+#endif
 
     // Suggest a depth from the model: cut down to the model bottom.
     m_suppressAutoUpdate = true;
