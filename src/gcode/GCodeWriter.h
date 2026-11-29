@@ -37,13 +37,23 @@ public:
     // The generated program has the shape:
     //   O1000 / header / G90 G54 G21
     //   T1 M06 / S6000 M03
-    //   G00 X.. Y.. Z..   (per pass: retract, position, plunge, loop, retract)
+    //   G43 H1 Z<safeZ>
+    //   G00 X.. Y.. Z..   per pass: position, plunge, loop, retract
     //   M05 / ...
     //   G00 Z<safeZ> / M30
     std::string build(const Toolpath&        path,
                       const Tool&            tool,
                       const MachiningParams& params,
                       const GCodeOptions&    options = GCodeOptions()) const;
+
+    // Preferred overload: the motion type of every point is authoritative, so a
+    // traverse between two contours is emitted as G00 instead of being guessed
+    // from the geometry (a move at constant Z between contours looks exactly
+    // like a cutting move to the geometric heuristic).
+    std::string build(const AnnotatedToolpath& path,
+                      const Tool&              tool,
+                      const MachiningParams&   params,
+                      const GCodeOptions&      options = GCodeOptions()) const;
 
 private:
     // Appends one block, adding the line number prefix when enabled.

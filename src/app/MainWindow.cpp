@@ -408,8 +408,8 @@ void MainWindow::regenerate(bool reportErrors)
     const MachiningParams params = currentParams();
 
     ContourToolpath toolpathGen;
-    const ToolpathResult result =
-        toolpathGen.generate(m_contour, tool, params, TrimSide::Outside);
+    const MultiToolpathResult result =
+        toolpathGen.generateOuterAndHoles(m_contour, m_holes, tool, params);
 
     m_preview->setContour(m_contour);
 
@@ -417,7 +417,7 @@ void MainWindow::regenerate(bool reportErrors)
     {
         m_preview->setToolpath({});
         m_gcode->clear();
-        const QString err = QString::fromLatin1(result.error);
+        const QString err = QString::fromStdString(result.error);
         m_summary->setText(QStringLiteral("<span style='color:#c0392b;'>生成失败：%1</span>").arg(err));
         statusBar()->showMessage(QStringLiteral("生成失败：%1").arg(err));
         if (reportErrors)
@@ -425,7 +425,7 @@ void MainWindow::regenerate(bool reportErrors)
         return;
     }
 
-    m_preview->setToolpath(result.points);
+    m_preview->setAnnotatedToolpath(result.annotated);
 
     GCodeOptions options;
     options.programNumber = m_programNo->value();
@@ -433,25 +433,37 @@ void MainWindow::regenerate(bool reportErrors)
 
     GCodeWriter writer;
     const QString code = QString::fromStdString(
-        writer.build(result.points, tool, params, options));
+        writer.build(result.annotated, tool, params, options));
 
     m_gcode->setPlainText(code);
 
     // Summary
     const std::vector<double> levels = planZLevels(params);
-    m_summary->setText(
-        QStringLiteral("轮廓：%1（%2 点）<br>"
-                       "分层 %3 刀，总深 %4 mm<br>"
-                       "刀路点数 %5<br>"
-                       "G 代码 %6 行")
-            .arg(m_contourSource)
-            .arg(m_contour.size())
-            .arg(static_cast<int>(levels.size()))
-            .arg(params.stockTopZ - params.finalZ, 0, 'f', 2)
-            .arg(result.points.size())
-            .arg(code.count('\n')));
+    QString summary = QStringLiteral("轮廓：%1（%2 点）<br>"
+                                     "分层 %3 刀，总深 %4 mm<br>"
+                                     "加工轮廓 %5 条")
+                          .arg(m_contourSource)
+                          .arg(m_contour.size())
+                          .arg(static_cast<int>(levels.size()))
+                          .arg(params.stockTopZ - params.finalZ, 0, 'f', 2)
+                          .arg(result.contours);
 
-    statusBar()->showMessage(QStringLiteral("已生成 - %1 层，%2 个刀位点")
+    if (!m_holes.empty())
+    {
+        summary += QStringLiteral("（含孔 %1 个）").arg(m_holes.size() - result.emptyHoles);
+        if (result.emptyHoles > 0)
+            summary += QStringLiteral("<br><span style='color:#c0392b;'>%1 个孔太小，刀具无法进入，已跳过</span>")
+                           .arg(result.emptyHoles);
+    }
+
+    summary += QStringLiteral("<br>刀路点数 %1<br>G 代码 %2 行")
+                   .arg(result.points.size())
+                   .arg(code.count('\n'));
+
+    m_summary->setText(summary);
+
+    statusBar()->showMessage(QStringLiteral("已生成 - %1 条轮廓，%2 层，%3 个刀位点")
+                                 .arg(result.contours)
                                  .arg(static_cast<int>(levels.size()))
                                  .arg(result.points.size()));
 }
@@ -541,6 +553,7 @@ void MainWindow::onResetToRectangle()
     m_modelMinZ     = 0.0;
     m_modelMaxZ     = 0.0;
 
+    m_holes.clear();
     m_preview->setHoles({});
 
     if (m_contourLabel)
@@ -606,12 +619,14 @@ void MainWindow::onLoadStep()
 #endif
 
     m_contour       = sel.outer;
+    m_holes         = sel.holes;
     m_contourSource = QFileInfo(file).fileName();
     m_hasModel      = true;
     m_modelMinZ     = imported.minZ;
     m_modelMaxZ     = imported.maxZ;
 
-    // Show the holes that were found. They are drawn but not machined yet.
+    // Show the holes that were found; they are machined together with the outer
+    // contour by regenerate().
     m_preview->setHoles(sel.holes);
 
     // Suggest a depth from the model: cut down to the model bottom.

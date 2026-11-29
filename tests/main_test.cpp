@@ -172,7 +172,9 @@ int main()
     opts.programNumber = 1000;
 
     GCodeWriter writer;
-    const std::string gcode = writer.build(res.points, tool, mp, opts);
+    // Use the annotated path: the motion type drives the G-code, so rapids stay
+    // G00 and only real cutting moves become G01.
+    const std::string gcode = writer.build(res.annotated, tool, mp, opts);
 
     check(gcode.find("O1000") == 0, "program starts with O1000");
     check(gcode.find("G21") != std::string::npos, "contains G21 metric");
@@ -183,6 +185,13 @@ int main()
     check(gcode.find("M30") != std::string::npos, "ends with M30");
     check(gcode.find("G01 Z-2") != std::string::npos, "contains first level plunge Z-2");
     check(gcode.find("Z-5") != std::string::npos, "contains final level Z-5");
+
+    // Motion semantics: the first positioning move and every retract must be G00.
+    check(gcode.find("G00 X3.0 Y3.0 Z6.0") != std::string::npos,
+          "first positioning move is G00");
+    check(gcode.find("G00 Z6.0") != std::string::npos, "retract is G00");
+    check(gcode.find("G01 Z-2.0 F200.0") != std::string::npos,
+          "plunge uses the plunge feed");
 
     // -----------------------------------------------------------------
     // Dump

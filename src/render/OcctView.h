@@ -30,12 +30,22 @@ public:
     // Holes inside the part (each implicitly closed, CCW).
     void setHoles(const std::vector<Contour>& holes);
 
-    // Tool centre path (the XY points are drawn; Z is ignored for the preview).
+    // Tool centre path. Only cutting segments are drawn; rapids are omitted
+    // because in a top view a traverse between two contours looks like the tool
+    // cutting straight across the part.
     void setToolpath(const Toolpath& path);
+
+    // Preferred setter: keeps the motion type, so chamfers can be drawn as
+    // thin dashed guides (toggle with setRapidsVisible) while cuts stay solid.
+    void setAnnotatedToolpath(const AnnotatedToolpath& path);
 
     // Show or hide the holes.
     void setHolesVisible(bool visible);
     bool holesVisible() const { return m_holesVisible; }
+
+    // Show or hide rapids (G00 traverses).
+    void setRapidsVisible(bool visible);
+    bool rapidsVisible() const { return m_rapidsVisible; }
 
     void clearData();
 
@@ -54,9 +64,12 @@ private:
 
     QVector<QPointF>              m_contour;   // part outline
     QVector<QVector<QPointF>>     m_holes;     // inner loops
-    QVector<QPointF>              m_path;      // tool centre path
+    QVector<QPointF>              m_path;      // tool centre path (cutting only)
+    QVector<QPointF>              m_rapids;    // G00 traverses, drawn dashed
+    QVector<bool>                 m_segmentIsRapid; // per segment of m_path
 
-    bool m_holesVisible = true;
+    bool m_holesVisible  = true;
+    bool m_rapidsVisible = false;
 
     // view transform
     double m_scale      = 2.0;    // pixels per millimetre

@@ -48,6 +48,28 @@ using Contour = std::vector<Point2>;
 // A toolpath: an ordered list of 3D points that the tool must follow.
 using Toolpath = std::vector<Point3>;
 
+// Kind of motion that produced a toolpath point.
+//
+// The preview needs this to tell a cutting move from a rapid: a rapid between
+// two contours is a straight line in G-code, but in a 2D top view it must not be
+// drawn as if it cut across the part.
+enum class Motion
+{
+    Rapid,    // G00: traverse, no material removed
+    Plunge,   // G01 downward, at the plunge feed
+    Cut       // G01 in XY at the cutting feed
+};
+
+// One toolpath point together with the motion that reaches it.
+struct PathPoint
+{
+    Point3 pos;
+    Motion motion = Motion::Cut;
+};
+
+// A toolpath with motion types, used by the preview.
+using AnnotatedToolpath = std::vector<PathPoint>;
+
 // Geometric tolerance (mm). Segments shorter than this are dropped.
 constexpr double kEps = 1e-9;
 

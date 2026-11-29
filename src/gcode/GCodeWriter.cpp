@@ -70,6 +70,21 @@ std::string GCodeWriter::build(const Toolpath&        path,
                                const MachiningParams& params,
                                const GCodeOptions&    options) const
 {
+    // Legacy entry point: treat every point as a cutting move and let the
+    // geometry decide. Prefer the annotated overload.
+    AnnotatedToolpath annotated;
+    annotated.reserve(path.size());
+    for (const Point3& p : path)
+        annotated.push_back(PathPoint{p, Motion::Cut});
+
+    return build(annotated, tool, params, options);
+}
+
+std::string GCodeWriter::build(const AnnotatedToolpath& path,
+                               const Tool&              tool,
+                               const MachiningParams&   params,
+                               const GCodeOptions&      options) const
+{
     std::string out;
     int lineNo = 10;
 
@@ -128,71 +143,77 @@ std::string GCodeWriter::build(const Toolpath&        path,
     }
 
     // ---- 轨迹输出 ----
-    // 规则：
-    //   * 与上一点 XY 相同、仅 Z 下降  -> G01 下刀（按 plungeFeed）
-    //   * 与上一点 XY 相同、Z 上升      -> G00 快速抬刀
-    //   * XY 不同、Z 不同（空中移动）  -> G00 快速定位
-    //   * XY 不同、Z 相同               -> G01 切削进给（按 feedRate）
+    // Every point carries its motion type, so the G-code follows the toolpath
+    // intent instead of guessing from the geometry:
+    //   Rapid  -> G00 (with Z when it changes)
+    //   Plunge -> G01 Z.. F<plungeFeed>
+    //   Cut    -> G01 X.. Y.. F<feedRate>
     Point3 prev{0.0, 0.0, params.safeZ};
-    bool   first = true;
 
-    for (const Point3& p : path)
+    for (std::size_t i = 0; i < path.size(); ++i)
     {
-        if (first)
-        {
-            // 第一条移动指令：XY 与 Z 一起快速定位
-            std::ostringstream os;
-            os << "G00 X" << coord(p.x) << " Y" << coord(p.y) << " Z" << coord(p.z);
-            appendBlock(out, lineNo, options, os.str());
-            prev  = p;
-            first = false;
-            continue;
-        }
+        const PathPoint& pp = path[i];
+        const Point3&    p  = pp.pos;
 
         if (sameXYZ(prev, p))
-            continue;   // 重复点，跳过
+            continue;
 
-        const bool sameXYPos = sameXY(prev, p);
-        const bool rising    = p.z > prev.z + 1e-6;
-        const bool falling   = p.z < prev.z - 1e-6;
+        const bool sameXYPos  = sameXY(prev, p);
+        const bool changedZ   = std::fabs(p.z - prev.z) > 1e-6;
+        const bool changedXY  = !sameXYPos;
+        const bool rising     = p.z > prev.z + 1e-6;
 
-        if (sameXYPos && rising)
+        switch (pp.motion)
         {
-            // 抬刀：G00
-            appendBlock(out, lineNo, options, "G00 Z" + coord(p.z));
+        case Motion::Rapid:
+        {
+            if (sameXYPos)
+            {
+                // pure retract
+                appendBlock(out, lineNo, options, "G00 Z" + coord(p.z));
+            }
+            else
+            {
+                // traverse: raise to a safe height first if the current Z is
+                // below it, then move across in XY
+                if (rising && !changedZ)
+                {
+                    appendBlock(out, lineNo, options, "G00 X" + coord(p.x)
+                                                    + " Y" + coord(p.y));
+                }
+                else
+                {
+                    std::ostringstream os;
+                    os << "G00 X" << coord(p.x) << " Y" << coord(p.y);
+                    if (changedZ)
+                        os << " Z" << coord(p.z);
+                    appendBlock(out, lineNo, options, os.str());
+                }
+            }
+            break;
         }
-        else if (sameXYPos && falling)
+
+        case Motion::Plunge:
         {
-            // 下刀：G01 + 下刀进给
             std::ostringstream os;
             os << "G01 Z" << coord(p.z) << " F" << coord(params.plungeFeed);
+            if (changedXY)
+                os << " X" << coord(p.x) << " Y" << coord(p.y);
             appendBlock(out, lineNo, options, os.str());
+            break;
         }
-        else if (!sameXYPos && rising && std::fabs(p.z - prev.z) > 1e-6)
+
+        case Motion::Cut:
+        default:
         {
-            // 同时改变 XY 与 Z 的空中移动：先抬刀再定位，避免斜插材料
-            appendBlock(out, lineNo, options, "G00 Z" + coord(std::max(prev.z, p.z)));
-            std::ostringstream os;
-            os << "G00 X" << coord(p.x) << " Y" << coord(p.y);
-            if (std::fabs(p.z - prev.z) > 1e-6)
-                os << " Z" << coord(p.z);
-            appendBlock(out, lineNo, options, os.str());
-        }
-        else if (!sameXYPos)
-        {
-            // 切削移动：G01
             std::ostringstream os;
             os << "G01 X" << coord(p.x) << " Y" << coord(p.y);
+            if (changedZ)
+                os << " Z" << coord(p.z);
             os << " F" << coord(params.feedRate);
             appendBlock(out, lineNo, options, os.str());
+            break;
         }
-
-        if (falling && (!sameXYPos))
-        {
-            // 非垂直的下刀（斜插）：仍然按进给输出
-            std::ostringstream os;
-            os << "G01 Z" << coord(p.z) << " F" << coord(params.plungeFeed);
-            appendBlock(out, lineNo, options, os.str());
         }
 
         prev = p;

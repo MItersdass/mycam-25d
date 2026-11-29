@@ -67,8 +67,9 @@ private:
     void regenerate(bool reportErrors);
 
     // --- contour being machined ---
-    Contour m_contour;              // current part contour (CCW, implicitly closed)
-    QString m_contourSource;        // file name it came from, or "默认矩形"
+    Contour                   m_contour;   // current part contour (CCW, implicitly closed)
+    std::vector<Contour>      m_holes;     // holes inside the part (each CCW)
+    QString                   m_contourSource;  // file name it came from, or "默认矩形"
 
     // Z range of the last imported STEP model (0/0 when no STEP is loaded).
     double  m_modelMinZ    = 0.0;

@@ -198,6 +198,13 @@ ToolpathResult ContourToolpath::generate(const Contour&         contour,
     // 每层 5 个点：定位起点上方 → 下刀 → 走轮廓（含闭合回起点）→ 抬刀
     // 首层的「定位起点上方」由前一层抬刀覆盖，因此总点数为 5 * 层数 + 0。
     result.points.reserve(levels.size() * (m + 3));
+    result.annotated.reserve(levels.size() * (m + 3));
+
+    auto add = [&result](double x, double y, double z, Motion motion)
+    {
+        result.points.push_back(Point3{x, y, z});
+        result.annotated.push_back(PathPoint{Point3{x, y, z}, motion});
+    };
 
     bool firstPass = true;
 
@@ -206,26 +213,74 @@ ToolpathResult ContourToolpath::generate(const Contour&         contour,
         // 1) 快速移动到起点上方（首层需要；后续层已在起点上方）
         if (firstPass)
         {
-            appendPoint(result.points, start.x, start.y, rapidZ);
+            add(start.x, start.y, rapidZ, Motion::Rapid);
             firstPass = false;
         }
 
         // 2) 下刀到当前层
-        appendPoint(result.points, start.x, start.y, z);
+        add(start.x, start.y, z, Motion::Plunge);
 
         // 3) 沿轮廓走一圈（从第 1 个点开始，依次连到末尾）
         for (std::size_t i = 1; i < m; ++i)
-            appendPoint(result.points, centerPath[i].x, centerPath[i].y, z);
+            add(centerPath[i].x, centerPath[i].y, z, Motion::Cut);
 
         // 4) 回到起点闭合
-        appendPoint(result.points, start.x, start.y, z);
+        add(start.x, start.y, z, Motion::Cut);
 
         // 5) 抬刀回安全高度
-        appendPoint(result.points, start.x, start.y, rapidZ);
+        add(start.x, start.y, rapidZ, Motion::Rapid);
     }
 
-    result.ok = true;
+    result.ok     = true;
+    result.passes = static_cast<int>(levels.size());
+    result.loops  = 1;
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// Outer contour + holes
+// ---------------------------------------------------------------------------
+MultiToolpathResult ContourToolpath::generateOuterAndHoles(const Contour&              outer,
+                                                           const std::vector<Contour>& holes,
+                                                           const Tool&                 tool,
+                                                           const MachiningParams&      params) const
+{
+    MultiToolpathResult out;
+
+    // Outer boundary first: the part is the material inside it.
+    const ToolpathResult outerRes = generate(outer, tool, params, TrimSide::Outside);
+    if (!outerRes.ok)
+    {
+        out.error = outerRes.error;
+        return out;
+    }
+
+    out.points.insert(out.points.end(), outerRes.points.begin(), outerRes.points.end());
+    out.annotated.insert(out.annotated.end(), outerRes.annotated.begin(), outerRes.annotated.end());
+    out.passes   += outerRes.passes;
+    out.contours  = 1;
+
+    // Then each hole, cut from inside.
+    for (const Contour& hole : holes)
+    {
+        const ToolpathResult holeRes = generate(hole, tool, params, TrimSide::Inside);
+
+        if (!holeRes.ok)
+        {
+            // A hole smaller than the cutter cannot be machined: skip it rather
+            // than aborting the whole program.
+            ++out.emptyHoles;
+            continue;
+        }
+
+        out.points.insert(out.points.end(), holeRes.points.begin(), holeRes.points.end());
+        out.annotated.insert(out.annotated.end(), holeRes.annotated.begin(), holeRes.annotated.end());
+        out.passes += holeRes.passes;
+        ++out.contours;
+    }
+
+    out.ok = true;
+    return out;
 }
 
 } // namespace cam

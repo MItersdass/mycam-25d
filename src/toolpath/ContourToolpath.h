@@ -15,6 +15,9 @@
 //   where self-intersections can appear; run offsetContour() and validate the
 //   result area before cutting.
 
+#include <string>
+#include <vector>
+
 #include "model/Tool.h"
 
 namespace cam {
@@ -29,9 +32,24 @@ enum class TrimSide
 // Result of a toolpath computation.
 struct ToolpathResult
 {
-    Toolpath points;              // 刀具中心点序列（含下刀/抬刀）
-    bool     ok = false;
-    char     error[160] = {0};    // 失败原因（ASCII，便于直接打印）
+    Toolpath          points;      // 刀具中心点序列（含下刀/抬刀）
+    AnnotatedToolpath annotated;   // same points with their motion type
+    bool              ok = false;
+    char              error[160] = {0};   // 失败原因（ASCII，便于直接打印）
+    int               passes = 0;         // number of Z passes generated
+    int               loops  = 0;         // number of contours machined
+};
+
+// Runs several contours in one program: the outer boundary first, then holes.
+struct MultiToolpathResult
+{
+    Toolpath          points;
+    AnnotatedToolpath annotated;
+    bool              ok = false;
+    std::string       error;
+    int               passes   = 0;
+    int               contours = 0;
+    int               emptyHoles = 0;     // holes skipped: the tool does not fit
 };
 
 class ContourToolpath
@@ -52,6 +70,17 @@ public:
                             const Tool&            tool,
                             const MachiningParams& params,
                             TrimSide               side = TrimSide::Outside) const;
+
+    // Machines an outer contour followed by its holes.
+    //
+    // The outer contour is cut on the outside (TrimSide::Outside), each hole on
+    // the inside (TrimSide::Inside) so the tool centre runs within the hole.
+    // A hole whose opening is smaller than the cutter is skipped and counted in
+    // `emptyHoles` instead of failing the whole program.
+    MultiToolpathResult generateOuterAndHoles(const Contour&              outer,
+                                              const std::vector<Contour>& holes,
+                                              const Tool&                 tool,
+                                              const MachiningParams&      params) const;
 
     // Offsets a closed CCW contour by `distance`.
     // Negative values move the boundary inward (towards the part centre).

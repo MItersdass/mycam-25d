@@ -65,25 +65,66 @@ void ContourPreview::setHolesVisible(bool visible)
 
 void ContourPreview::setToolpath(const Toolpath& path)
 {
+    // Without motion information every segment is treated as a cut. Callers that
+    // know better should use setAnnotatedToolpath().
+    AnnotatedToolpath annotated;
+    annotated.reserve(path.size());
+    for (const Point3& p : path)
+        annotated.push_back(PathPoint{p, Motion::Cut});
+
+    setAnnotatedToolpath(annotated);
+}
+
+void ContourPreview::setAnnotatedToolpath(const AnnotatedToolpath& path)
+{
     m_path.clear();
+    m_rapids.clear();
+    m_segmentIsRapid.clear();
+
+    if (path.empty())
+    {
+        computeBounds();
+        fitToData();
+        update();
+        return;
+    }
+
     m_path.reserve(static_cast<int>(path.size()));
 
     // Collapse consecutive duplicate XY positions so the preview does not show
-    // the vertical plunge/retract moves as stacked points.
-    QPointF last(std::nan(""), std::nan(""));
-    for (const Point3& p : path)
+    // vertical plunge/retract moves as stacked points.
+    m_path.append(QPointF(path.front().pos.x, path.front().pos.y));
+
+    for (std::size_t i = 0; i < path.size(); ++i)
     {
-        const QPointF q(p.x, p.y);
-        if (!std::isnan(last.x()) &&
-            std::fabs(q.x() - last.x()) < 1e-9 &&
-            std::fabs(q.y() - last.y()) < 1e-9)
+        const PathPoint& pp = path[i];
+        const QPointF q(pp.pos.x, pp.pos.y);
+
+        if (i == 0)
             continue;
+
+        const PathPoint& prev = path[i - 1];
+        const QPointF prevQ(prev.pos.x, prev.pos.y);
+        const double d = std::hypot(q.x() - prevQ.x(), q.y() - prevQ.y());
+
+        // A pure vertical move (plunge / retract) has no XY extent: skip it.
+        if (d < 1e-9)
+            continue;
+
         m_path.append(q);
-        last = q;
+        m_segmentIsRapid.append(pp.motion == Motion::Rapid);
     }
 
     computeBounds();
     fitToData();
+    update();
+}
+
+void ContourPreview::setRapidsVisible(bool visible)
+{
+    if (m_rapidsVisible == visible)
+        return;
+    m_rapidsVisible = visible;
     update();
 }
 
@@ -257,14 +298,32 @@ void ContourPreview::paintEvent(QPaintEvent* /*event*/)
     // ---- tool centre path ----
     if (m_path.size() >= 2)
     {
-        QPainterPath tp;
-        tp.moveTo(toScreen(m_path.front()));
-        for (int i = 1; i < m_path.size(); ++i)
-            tp.lineTo(toScreen(m_path[i]));
-
+        // Draw cuts and rapids with different styles.
+        //
+        // Each segment is drawn independently. A single QPainterPath would join
+        // a cut that ends at one contour with a cut that starts at the next one,
+        // because the intervening rapid is not part of the cut path: the
+        // painter would connect the two cut end points with a spurious line.
         p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(64, 196, 232), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.drawPath(tp);
+
+        QPen cutPen(QColor(64, 196, 232), 1.8, Qt::SolidLine,
+                    Qt::RoundCap, Qt::RoundJoin);
+
+        QPen rapidPen(QColor(150, 150, 150), 1.0, Qt::DashLine);
+        rapidPen.setDashPattern({4.0, 5.0});
+
+        for (int i = 1; i < m_path.size(); ++i)
+        {
+            const bool isRapid = (i - 1) < m_segmentIsRapid.size()
+                                     ? m_segmentIsRapid[i - 1]
+                                     : false;
+
+            if (isRapid && !m_rapidsVisible)
+                continue;
+
+            p.setPen(isRapid ? rapidPen : cutPen);
+            p.drawLine(toScreen(m_path[i - 1]), toScreen(m_path[i]));
+        }
 
         // start marker
         const QPointF s = toScreen(m_path.front());
