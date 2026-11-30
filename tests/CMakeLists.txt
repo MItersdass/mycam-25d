@@ -3,32 +3,77 @@ cmake_minimum_required(VERSION 3.21)
 # ---------------------------------------------------------------------------
 # Standalone core tests: no Qt / OpenCASCADE dependency.
 #
-#   Modules under test: model/Tool.h, toolpath/ContourToolpath, gcode/GCodeWriter
+#   Modules under test: model/Tool.h, toolpath/ContourToolpath,
+#                       gcode/GCodeWriter, gcode/GCodeValidator
 #
 #   Targets:
 #     cam_test         functional self-test (assertions, exit code matters)
-#     offset_stress    directional test on reflex-vertex contours
+#     pocket_test      offset / pocket / island-avoidance tests (exit code matters)
+#     offset_stress    diagnostic dump on reflex-vertex contours (always exit 0)
+#
+# The tests are built against the SAME Clipper2 configuration as the app, so the
+# offset behaviour they assert is the one that ships. Toggle with:
+#   cmake -S tests -B tests/build -DMYCAM_ENABLE_CLIPPER2=OFF
 #
 # Usage:
 #   cmake -S tests -B tests/build -G "Visual Studio 17 2022" -A x64
 #   cmake --build tests/build --config Release
 #   .\tests\build\bin\cam_test.exe
-#   .\tests\build\bin\offset_stress.exe
+#   .\tests\build\bin\pocket_test.exe
 # ---------------------------------------------------------------------------
-project(MyCAMCoreTests VERSION 0.1.0 LANGUAGES CXX)
+project(MyCAMCoreTests VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(PROJECT_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
+# ---------------------------------------------------------------------------
+# Clipper2: same vendored copy the application uses
+# ---------------------------------------------------------------------------
+option(MYCAM_ENABLE_CLIPPER2 "Build tests with the vendored Clipper2 library" ON)
+
+set(CLIPPER2_INCLUDE_DIR "${PROJECT_ROOT}/third_party/clipper2/include")
+set(CLIPPER2_SOURCES
+    ${PROJECT_ROOT}/third_party/clipper2/src/clipper.engine.cpp
+    ${PROJECT_ROOT}/third_party/clipper2/src/clipper.offset.cpp
+    ${PROJECT_ROOT}/third_party/clipper2/src/clipper.rectclip.cpp
+)
+
 set(CORE_SOURCES
     ${PROJECT_ROOT}/src/toolpath/ContourToolpath.cpp
     ${PROJECT_ROOT}/src/gcode/GCodeWriter.cpp
+    ${PROJECT_ROOT}/src/gcode/GCodeValidator.cpp
 )
 
+set(CORE_DEFINITIONS "")
+set(CORE_INCLUDE_DIRS ${PROJECT_ROOT}/src)
+
+if(MYCAM_ENABLE_CLIPPER2)
+    if(NOT EXISTS "${CLIPPER2_INCLUDE_DIR}/clipper2/clipper.h")
+        message(FATAL_ERROR
+            "MYCAM_ENABLE_CLIPPER2 is ON but third_party/clipper2 is missing.")
+    endif()
+    list(APPEND CORE_SOURCES ${CLIPPER2_SOURCES})
+    list(APPEND CORE_INCLUDE_DIRS ${CLIPPER2_INCLUDE_DIR})
+    list(APPEND CORE_DEFINITIONS MYCAM_HAS_CLIPPER2)
+    message(STATUS "Tests: Clipper2 ON")
+else()
+    message(STATUS "Tests: Clipper2 OFF (hand-written miter offset)")
+endif()
+
 # Put every executable in one folder regardless of configuration.
-function(cam_set_output_dir target)
+function(cam_setup_target target)
+    target_include_directories(${target} PRIVATE ${CORE_INCLUDE_DIRS})
+    if(CORE_DEFINITIONS)
+        target_compile_definitions(${target} PRIVATE ${CORE_DEFINITIONS})
+    endif()
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /utf-8 /EHsc)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra)
+    endif()
     set_target_properties(${target} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY_DEBUG          ${CMAKE_BINARY_DIR}/bin
         RUNTIME_OUTPUT_DIRECTORY_RELEASE        ${CMAKE_BINARY_DIR}/bin
@@ -41,23 +86,23 @@ endfunction()
 # 1. Functional self-test
 # ---------------------------------------------------------------------------
 add_executable(cam_test main_test.cpp ${CORE_SOURCES})
-target_include_directories(cam_test PRIVATE ${PROJECT_ROOT}/src)
-cam_set_output_dir(cam_test)
+cam_setup_target(cam_test)
 
 # ---------------------------------------------------------------------------
-# 2. Reflex-vertex offset stress test
+# 2. Offset / pocket / island tests
+# ---------------------------------------------------------------------------
+add_executable(pocket_test pocket_test.cpp ${CORE_SOURCES})
+cam_setup_target(pocket_test)
+
+# ---------------------------------------------------------------------------
+# 3. Reflex-vertex diagnostic dump (informational, always exit 0)
 # ---------------------------------------------------------------------------
 add_executable(offset_stress offset_stress.cpp ${CORE_SOURCES})
-target_include_directories(offset_stress PRIVATE ${PROJECT_ROOT}/src)
-cam_set_output_dir(offset_stress)
+cam_setup_target(offset_stress)
 
 # ---------------------------------------------------------------------------
-# Warnings
+# Single command that runs every assertion-based suite
 # ---------------------------------------------------------------------------
-foreach(tgt cam_test offset_stress)
-    if(MSVC)
-        target_compile_options(${tgt} PRIVATE /W4 /utf-8 /EHsc)
-    else()
-        target_compile_options(${tgt} PRIVATE -Wall -Wextra)
-    endif()
-endforeach()
+enable_testing()
+add_test(NAME cam_test    COMMAND cam_test)
+add_test(NAME pocket_test COMMAND pocket_test)

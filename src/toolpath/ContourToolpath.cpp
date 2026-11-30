@@ -70,15 +70,24 @@ Clipper2Lib::PathD toClipper(const Contour& c)
     return path;
 }
 
-Contour fromClipper(const Clipper2Lib::PathD& path)
+// Converts a Clipper2 path to a cam contour WITHOUT touching its winding.
+//
+// Boolean results use winding to distinguish material from holes: outer loops
+// come back counter-clockwise (positive area), holes clockwise (negative area).
+// Callers that need to know which is which must look at signedArea2().
+Contour fromClipperKeepWinding(const Clipper2Lib::PathD& path)
 {
     Contour c;
     c.reserve(path.size());
     for (const Clipper2Lib::PointD& p : path)
         c.push_back(Point2{p.x, p.y});
 
-    c = removeDuplicates(c);
-    return makeCounterClockwise(c);
+    return removeDuplicates(c);
+}
+
+Contour fromClipper(const Clipper2Lib::PathD& path)
+{
+    return makeCounterClockwise(fromClipperKeepWinding(path));
 }
 
 // Largest-first ordering, used everywhere pieces are returned.
@@ -158,6 +167,13 @@ std::vector<Contour> ContourToolpath::subtractIslands(const Contour&            
     const Clipper2Lib::PathsD diff =
         Clipper2Lib::Difference(subj, clip, Clipper2Lib::FillRule::NonZero);
 
+    // A surviving region that contains a hole comes back as an outer loop plus
+    // one inner loop per hole. For toolpath purposes both are boundaries the
+    // cutter can follow, so every loop is normalised to counter-clockwise and
+    // returned as an independent closed path.
+    //
+    // Callers that must distinguish material from void use pointInPolygon on the
+    // islands, which is what generatePocketAvoiding() does.
     for (const Clipper2Lib::PathD& p : diff)
     {
         Contour piece = fromClipper(p);
