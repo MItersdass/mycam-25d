@@ -161,12 +161,30 @@ MyCAM/
 ```powershell
 cmake -S tests -B tests/build -G "Visual Studio 17 2022" -A x64
 cmake --build tests/build --config Release
+
+# 逐个运行
 .\tests\build\bin\cam_test.exe
+.\tests\build\bin\pocket_test.exe
+
+# 或一次跑完（退出码非 0 表示失败）
+ctest --test-dir tests/build -C Release
 ```
 
-`cam_test` 断言覆盖：轮廓面积与绕向、分层规划、凸/凹偏置、刀具过大保护、刀路点数、G 代码关键指令。
+| 目标 | 覆盖内容 |
+|---|---|
+| `cam_test` | 轮廓面积与绕向、分层规划、凸/凹偏置、刀具过大保护、刀路点数、G 代码关键指令 |
+| `pocket_test` | 凹轮廓深度偏置、布尔差分取孔、挖腔圈数、避让孔（孔内切削点必须为 0）、L 形挖腔 |
+| `offset_stress` | 打印型诊断，观察手写偏置在反射顶点上的行为（不判失败） |
 
-退出码 `0` 表示全部通过。
+**测试同时校验两种偏置实现**。把 Clipper2 关掉再跑一次，能直观看到手写斜接在凹轮廓上的差距：
+
+```powershell
+cmake -S tests -B tests/build-noclip -G "Visual Studio 17 2022" -A x64 -DMYCAM_ENABLE_CLIPPER2=OFF
+cmake --build tests/build-noclip --config Release
+.\tests\build-noclip\bin\pocket_test.exe
+```
+
+此时凹轮廓与布尔相关的用例会输出 `[LIMIT]`（标记为需要 Clipper2），其余仍须通过。两种配置下退出码都是 `0`。
 
 ---
 
