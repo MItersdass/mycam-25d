@@ -1,8 +1,13 @@
 # MyCAM
 
+[![build-and-test](https://github.com/OWNER/MyCAM/actions/workflows/build.yml/badge.svg)](https://github.com/OWNER/MyCAM/actions/workflows/build.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 一个用 C++17 / Qt 6 / OpenCASCADE 写的 **2.5D 轮廓铣 CAM**，从 STEP 三维模型直接生成 Fanuc 风格的 G 代码。
 
 面向学习 CAM 原理、以及快速处理平面类零件（外形切割、挖腔、通孔）。
+
+> 徽章里的 `OWNER` 需要替换成你的 GitHub 用户名，CI 才会显示真实状态（见「持续集成」）。
 
 ---
 
@@ -203,6 +208,29 @@ cmake --build tests/build-noclip --config Release
 
 ---
 
+## 持续集成
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) 在每次 push / PR 时于 `windows-2022` 上运行：
+
+| 任务 | 内容 |
+|---|---|
+| `tests (clipper2=ON)` | 编译并运行全部测试 |
+| `tests (clipper2=OFF)` | 同上，验证手写偏置回退路径 |
+| `vendored deps present` | 检查 `third_party/clipper2` 的文件未被误删 |
+
+**CI 不构建 GUI**：Qt 与 OpenCASCADE 未安装在 runner 上（Qt 安装器需要账号、OCCT 体积大且构建慢），
+因此 **界面、STEP 导入、3D 视图只在本地验证**。CI 保证的是核心算法与测试始终可编译可运行。
+
+> 首次推送到 GitHub 后，把 README 顶部徽章里的 `OWNER` 换成你的用户名。
+
+---
+
+## 许可
+
+本项目以 **MIT** 许可发布，见 [LICENSE](LICENSE)。
+
+---
+
 ## 第三方
 
 | 组件 | 许可 |
@@ -210,5 +238,3 @@ cmake --build tests/build-noclip --config Release
 | [Clipper2](https://github.com/AngusJohnson/Clipper2) | Boost Software License 1.0（见 `third_party/clipper2/LICENSE`） |
 | Qt 6 | LGPLv3 / 商业授权 |
 | OpenCASCADE | LGPL 2.1 with exception |
-
-本项目的源代码以何种许可发布由作者决定，尚未指定。

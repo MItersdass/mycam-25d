@@ -1,0 +1,100 @@
+# ---------------------------------------------------------------------------
+# Build and test the parts of MyCAM that need no GUI toolchain.
+#
+# What CI covers
+#   * the core algorithm library (model / toolpath / gcode)
+#   * all assertion-based test suites, in BOTH Clipper2 configurations
+#   * the Clipper2 fallback path (MYCAM_ENABLE_CLIPPER2=OFF) as a second job
+#
+# What CI deliberately does NOT cover
+#   Qt 6 and OpenCASCADE are not installed on the runners. Installing them
+#   would mean downloading a Qt account-gated installer and a multi-hundred-MB
+#   OCCT build on every run, which is neither fast nor reliable. The GUI, STEP
+#   import and 3D view are therefore verified locally; see README "构建".
+#
+# Matrix
+#   clipper2 = ON   -> every assertion must pass
+#   clipper2 = OFF  -> reflex/boolean cases report [LIMIT] and must still exit 0
+# ---------------------------------------------------------------------------
+name: build-and-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: tests (clipper2=${{ matrix.clipper2 }})
+    runs-on: windows-2022
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - clipper2: ON
+          - clipper2: OFF
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Show toolchain versions
+        run: |
+          cmake --version
+          cl 2>&1 | Select-Object -First 2
+
+      - name: Configure tests
+        shell: pwsh
+        run: |
+          cmake -S tests -B tests/build `
+                -G "Visual Studio 17 2022" -A x64 `
+                -DMYCAM_ENABLE_CLIPPER2=${{ matrix.clipper2 }}
+
+      - name: Build tests
+        shell: pwsh
+        run: cmake --build tests/build --config Release
+
+      - name: Run tests (ctest)
+        shell: pwsh
+        run: ctest --test-dir tests/build -C Release --output-on-failure
+
+      - name: Print detailed results
+        shell: pwsh
+        # ctest already failed the job if needed; this makes the per-assertion
+        # output visible in the log for debugging.
+        run: |
+          .\tests\build\bin\cam_test.exe
+          .\tests\build\bin\pocket_test.exe
+
+  # ---------------------------------------------------------------------------
+  # A cheap guard that keeps the vendored third-party code intact.
+  # ---------------------------------------------------------------------------
+  check-vendored:
+    name: vendored deps present
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Clipper2 files
+        run: |
+          set -e
+          for f in \
+            third_party/clipper2/LICENSE \
+            third_party/clipper2/include/clipper2/clipper.h \
+            third_party/clipper2/include/clipper2/clipper.core.h \
+            third_party/clipper2/include/clipper2/clipper.engine.h \
+            third_party/clipper2/include/clipper2/clipper.offset.h \
+            third_party/clipper2/src/clipper.engine.cpp \
+            third_party/clipper2/src/clipper.offset.cpp \
+            third_party/clipper2/src/clipper.rectclip.cpp
+          do
+            test -s "$f" || { echo "missing or empty: $f"; exit 1; }
+          done
+          echo "Clipper2 files OK"
